@@ -6,6 +6,8 @@
   "options.emtra.title": "EMTRA Ayarları",
   "options.emtra.on": "Açık",
   "options.emtra.off": "Kapalı",
+  "options.emtra.section_routing": "Yönlendirme (yeniden başlatma gerekir)",
+  "options.emtra.alternate_platform_system": "Alternatif peron sistemi",
   "options.emtra.section_sound": "Ses",
   "options.emtra.sound_debug": "Ses hata ayıklama kaydı (logs/emtra-sound.log)",
   "options.emtra.train_muffle": "Trendeyken sesleri boğuklaştır (deneysel)",

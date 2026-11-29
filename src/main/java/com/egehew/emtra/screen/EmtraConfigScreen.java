@@ -1,5 +1,7 @@
 package com.egehew.emtra.screen;
 
+import com.egehew.emtra.compat.AlternatePlatformConfig;
+import com.egehew.emtra.compat.AlternatePlatformConfig.Provider;
 import com.egehew.emtra.render.EmtraClientConfig;
 import org.mtr.mapping.holder.ClickableWidget;
 import org.mtr.mapping.holder.MutableText;
@@ -39,6 +41,15 @@ public class EmtraConfigScreen extends MTRScreenBase {
 
 	public EmtraConfigScreen(@Nullable Screen previousScreen) {
 		super(previousScreen);
+		if (AlternatePlatformConfig.isMagicPresent()) {
+			section("options.emtra.section_routing");
+			final ButtonWidgetExtension provider = new ButtonWidgetExtension(0, 0, 0, 16,
+					AlternatePlatformConfig.getConfiguredProvider().name(), pressed -> {
+				AlternatePlatformConfig.setConfiguredProvider(AlternatePlatformConfig.getConfiguredProvider() == Provider.EMTRA ? Provider.MAGIC : Provider.EMTRA);
+				pressed.setMessage(text(TextHelper.literal(AlternatePlatformConfig.getConfiguredProvider().name())));
+			});
+			rows.add(new Row("options.emtra.alternate_platform_system", provider, null, 0));
+		}
 		section("options.emtra.section_render");
 		toggle("options.emtra.render_instancing", () -> EmtraClientConfig.RENDER_INSTANCING, value -> EmtraClientConfig.RENDER_INSTANCING = value);
 		toggle("options.emtra.render_rail_cache", () -> EmtraClientConfig.RENDER_RAIL_CACHE, value -> EmtraClientConfig.RENDER_RAIL_CACHE = value);

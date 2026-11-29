@@ -1,7 +1,8 @@
 package com.egehew.emtra.mixin;
 
-import com.egehew.emtra.data.AlternatePath;
+import com.egehew.emtra.compat.AlternatePlatformConfig;
 import com.egehew.emtra.compat.MagicMtrCompat;
+import com.egehew.emtra.data.AlternatePath;
 import com.egehew.emtra.data.PlatformStop;
 import com.egehew.emtra.duck.IAltRoutePlatformData;
 import com.egehew.emtra.duck.IDepotAlternatePaths;
@@ -30,10 +31,6 @@ public abstract class DepotMixin extends DepotSchema {
 		super(transportMode, data);
 	}
 
-	protected DepotMixin(ReaderBase readerBase, Data data) {
-		super(readerBase, data);
-	}
-
 	@Shadow
 	public ObjectArrayList<Route> routes;
 
@@ -55,7 +52,7 @@ public abstract class DepotMixin extends DepotSchema {
 
 	@Inject(method = "finishGeneratingPath", at = @At("TAIL"))
 	private void emtra$onFinishGeneratingPath(long sidingId, CallbackInfo ci) {
-		if (generatingSidingIds.isEmpty()) {
+		if (generatingSidingIds.isEmpty() && AlternatePlatformConfig.getActiveProvider() == AlternatePlatformConfig.Provider.EMTRA) {
 			emtra$generateAlternatePaths();
 		}
 	}
@@ -77,16 +74,14 @@ public abstract class DepotMixin extends DepotSchema {
 
 	@Inject(method = "writePathCache", at = @At("HEAD"))
 	private void emtra$onWritePathCacheHead(CallbackInfo ci) {
-		if ((Object) this instanceof IDepotAlternatePaths) {
-			if (!path.isEmpty()) {
-				emtra$generateAlternatePaths();
-			}
+		if (!path.isEmpty() && AlternatePlatformConfig.getActiveProvider() == AlternatePlatformConfig.Provider.EMTRA) {
+			emtra$generateAlternatePaths();
 		}
 	}
 
 	@Inject(method = "writePathCache", at = @At("TAIL"))
 	private void emtra$onWritePathCache(CallbackInfo ci) {
-		if ((Object) this instanceof IDepotAlternatePaths) {
+		if (AlternatePlatformConfig.getActiveProvider() == AlternatePlatformConfig.Provider.EMTRA && (Object) this instanceof IDepotAlternatePaths) {
 			for (final AlternatePath altPath : ((IDepotAlternatePaths) (Object) this).emtra$getAlternatePaths()) {
 				altPath.writePathCache(data, transportMode);
 			}
@@ -181,42 +176,11 @@ public abstract class DepotMixin extends DepotSchema {
 			}
 
 			if (i == 0) {
+				final Platform nextFromSiding = stops.size() > 1 ? stops.get(1).platform : null;
 				for (final Siding siding : savedRails) {
 					for (final Platform altPlatform : details.alternatePlatforms) {
-						final ObjectArrayList<PathData> pathFromSiding = emtra$findDirectPath(data, siding, altPlatform, -1, cruisingAltitude, 5000);
-						if (pathFromSiding != null && pathFromSiding.size() >= 2) {
-							final ObjectArrayList<PathData> altFromSiding = new ObjectArrayList<>(pathFromSiding);
-							final Platform nextForSiding = stops.size() > 1 ? stops.get(1).platform : null;
-							if (nextForSiding != null) {
-								final ObjectArrayList<PathData> pathNext = emtra$findDirectPath(data, altPlatform, nextForSiding, 0, cruisingAltitude, 5000);
-								if (pathNext != null && pathNext.size() >= 2) {
-									if (SidingPathFinder.overlappingPaths(altFromSiding, pathNext)) {
-										pathNext.remove(0);
-									}
-									altFromSiding.addAll(pathNext);
-								}
-							}
-							PathData.writePathCache(altFromSiding, data, transportMode);
-							altPaths.add(new AlternatePath(0, details.platform.getId(), altPlatform.getId(), altFromSiding));
-							Main.LOGGER.info("Generated alternate path from siding {} for stop 0 (platform {}) via alternate platform {}", siding.getName(), details.platform.getId(), altPlatform.getId());
-						}
-
-						final ObjectArrayList<PathData> pathFromSidingPrimary = emtra$findDirectPath(data, siding, details.platform, -1, cruisingAltitude, 5000);
-						if (pathFromSidingPrimary != null && pathFromSidingPrimary.size() >= 2) {
-							final ObjectArrayList<PathData> primaryFromSiding = new ObjectArrayList<>(pathFromSidingPrimary);
-							final Platform nextForSiding = stops.size() > 1 ? stops.get(1).platform : null;
-							if (nextForSiding != null) {
-								final ObjectArrayList<PathData> pathNext = emtra$findDirectPath(data, details.platform, nextForSiding, 0, cruisingAltitude, 5000);
-								if (pathNext != null && pathNext.size() >= 2) {
-									if (SidingPathFinder.overlappingPaths(primaryFromSiding, pathNext)) {
-										pathNext.remove(0);
-									}
-									primaryFromSiding.addAll(pathNext);
-								}
-							}
-							PathData.writePathCache(primaryFromSiding, data, transportMode);
-							altPaths.add(new AlternatePath(0, altPlatform.getId(), details.platform.getId(), primaryFromSiding));
-						}
+						emtra$generateAlternatePathFromSiding(altPaths, siding, details.platform, altPlatform, nextFromSiding);
+						emtra$generateAlternatePathFromSiding(altPaths, siding, altPlatform, details.platform, nextFromSiding);
 					}
 				}
 			}
@@ -259,6 +223,28 @@ public abstract class DepotMixin extends DepotSchema {
 				}
 			}
 		}
+	}
+
+	@Unique
+	private void emtra$generateAlternatePathFromSiding(ObjectArrayList<AlternatePath> altPaths, Siding siding, Platform fromPlatform, Platform toPlatform, Platform nextPlatform) {
+		final ObjectArrayList<PathData> fromSiding = emtra$findDirectPath(data, siding, toPlatform, -1, cruisingAltitude, 5000);
+		if (fromSiding == null || fromSiding.size() < 2) {
+			return;
+		}
+
+		final ObjectArrayList<PathData> segment = new ObjectArrayList<>(fromSiding);
+		if (nextPlatform != null) {
+			final ObjectArrayList<PathData> onward = emtra$findDirectPath(data, toPlatform, nextPlatform, 0, cruisingAltitude, 5000);
+			if (onward == null || onward.size() < 2) {
+				return;
+			}
+			if (SidingPathFinder.overlappingPaths(segment, onward)) {
+				onward.remove(0);
+			}
+			segment.addAll(onward);
+		}
+		PathData.writePathCache(segment, data, transportMode);
+		altPaths.add(new AlternatePath(0, fromPlatform.getId(), toPlatform.getId(), segment));
 	}
 
 	@Unique

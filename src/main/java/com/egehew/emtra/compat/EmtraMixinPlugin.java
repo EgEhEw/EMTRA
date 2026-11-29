@@ -4,10 +4,6 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
-import org.spongepowered.asm.service.MixinService;
-
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,28 +18,28 @@ public final class EmtraMixinPlugin implements IMixinConfigPlugin {
 			"SidingDivertedArrivalsMixin", List.of("jme$rememberListSize", "jme$dropDivertedArrivals"),
 			"ArrivalsRequestAlternativePlatformMixin", List.of("jme$expandRequestedPlatforms", "jme$mirrorDivertedPlatforms"));
 	private boolean magicPresent;
+	private boolean emtraRouting = true;
 
 	@Override
 	public void onLoad(String mixinPackage) {
-		// Inspect the resource without loading a game class before Mixin transforms it.
-		try (InputStream stream = MixinService.getService().getResourceAsStream("org/justnoone/jme/rail/AlternativePlatformRegistry.class")) {
-			magicPresent = stream != null;
-		} catch (IOException exception) {
-			throw new IllegalStateException("Could not check for MAGIC MTR", exception);
-		}
+		magicPresent = AlternatePlatformConfig.isMagicPresent();
+		emtraRouting = AlternatePlatformConfig.getActiveProvider() == AlternatePlatformConfig.Provider.EMTRA;
 	}
 
 	@Override
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-		if (mixinClassName.endsWith(".DashboardScreenMixin")) {
-			return !magicPresent;
-		}
-		return !mixinClassName.endsWith(".ArrivalsRequestCompatMixin") || magicPresent;
+		return switch (mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1)) {
+			case "DashboardScreenMixin" -> !magicPresent;
+			case "ArrivalsRequestCompatMixin" -> magicPresent && emtraRouting;
+			// Preserve saved EMTRA route choices and depot data across provider changes.
+			case "DepotMixin", "DepotSchemaMixin", "RoutePlatformDataSchemaMixin" -> true;
+			default -> emtraRouting;
+		};
 	}
 
 	@Override
 	public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
-		if (!magicPresent) {
+		if (!magicPresent || !emtraRouting) {
 			return;
 		}
 		// Mixin has already merged Magic's higher-priority hooks. Identify their owner

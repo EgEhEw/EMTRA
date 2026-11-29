@@ -31,7 +31,6 @@ public final class MagicMtrCompat {
 				final Class<?> registry = Class.forName("org.justnoone.jme.rail.AlternativePlatformRegistry");
 				candidatePlatforms = registry.getMethod("getCandidatePlatformIds", Route.class, Platform.class);
 				alignTimetable = Class.forName("org.justnoone.jme.rail.TimetableAligned").getMethod("jme$alignTimetable", List.class, List.class, int.class);
-				EmtraMod.LOGGER.info("MAGIC MTR detected: EMTRA now handles alternate platforms, including skipped stops");
 			} catch (ClassNotFoundException ignored) {
 				// Magic is optional on both loaders (including Fabric through Connector).
 			} catch (ReflectiveOperationException | LinkageError exception) {
@@ -42,7 +41,7 @@ public final class MagicMtrCompat {
 	}
 
 	public static void alignTimetable(Vehicle vehicle, List<PathData> oldPath, List<PathData> newPath, int divergenceIndex) {
-		if (isPresent() && alignTimetable != null) {
+		if (isPresent() && alignTimetable != null && alignTimetable.getDeclaringClass().isInstance(vehicle)) {
 			try {
 				alignTimetable.invoke(vehicle, oldPath, newPath, divergenceIndex);
 			} catch (ReflectiveOperationException exception) {

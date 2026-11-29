@@ -6,6 +6,8 @@
   "options.emtra.title": "EMTRA Settings",
   "options.emtra.on": "On",
   "options.emtra.off": "Off",
+  "options.emtra.section_routing": "Routing (restart required)",
+  "options.emtra.alternate_platform_system": "Alternate platform system",
   "options.emtra.section_sound": "Sound",
   "options.emtra.sound_debug": "Sound debug log (logs/emtra-sound.log)",
   "options.emtra.train_muffle": "Muffle sounds while riding (experimental)",

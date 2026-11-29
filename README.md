@@ -15,9 +15,14 @@ In busy railway and transit networks built with Minecraft Transit Railway, stati
 
 ## MAGIC MTR compatibility
 
-When MAGIC MTR is installed, EMTRA takes over its alternate platform routing and arrival filtering automatically. Use MAGIC's alternate platform menu: EMTRA hides its own menu and uses MAGIC's saved selections, including all compatible platforms at a station. MAGIC's global and per-route settings still apply. Regenerate depot paths after changing selections. Without MAGIC, EMTRA's own menu and saved selections remain available.
+When MAGIC MTR is installed, **Mods > EMTRA > Config** lets you choose one **Alternate platform system**. Set `alternatePlatformSystem=EMTRA` or `alternatePlatformSystem=MAGIC` in `config/emtra-common.properties` on a dedicated server. Restart Minecraft or the server to apply the selection. In multiplayer the server's selection controls trains and arrivals.
 
-MAGIC's flexible timetables remain active. A train scheduled to skip a platform can divert around an occupied platform and continue through the alternative, retaining its original dwell time instead of gaining a passenger stop. Other inserted stops also retain the service's timetable. Compatibility targets MAGIC 1.5.1's `AlternativePlatformRegistry` API; MAGIC is optional and is not bundled.
+- **EMTRA** is the default. It handles alternate platform routing and arrival filtering using MAGIC's alternate platform menu and saved selections, including all compatible platforms chosen at a station. MAGIC's global and per-route settings still apply. Regenerate depot paths after changing selections.
+- **MAGIC** gives MAGIC control of alternate platform routing and arrival filtering. Enable `alternative_platforms_enabled` in MAGIC's config to use the system.
+
+Without MAGIC, EMTRA uses its own menu and saved selections.
+
+MAGIC's flexible timetables work with either provider. With EMTRA selected, a train scheduled to skip a platform can divert around an occupied platform and continue through the alternative with its original dwell time. Other inserted stops also retain the service's timetable. The compatibility bridge supports MAGIC 1.5.1 and 1.6.0.
 
 ## Train fixes and sound
 
@@ -125,7 +130,7 @@ Compiled jar files are placed in the `build/release/` directory.
 Headless regression checks can run with the cached Gradle dependencies even when Gradle cannot start:
 ```bash
 python3 tests/run_checks.py
-python3 tests/run_checks.py --magic-jar /path/to/MAGIC-1.5.1-1.20.1.jar
+python3 tests/run_checks.py --magic-jar /path/to/MAGIC-1.6.0-1.20.1.jar
 ```
 These compile the common/server code, exercise MTR's arrival consumer and routing helpers, and optionally check the compatibility transformations against MAGIC's actual bytecode. They do not replace a Fabric/Forge build or an in-game test.
 

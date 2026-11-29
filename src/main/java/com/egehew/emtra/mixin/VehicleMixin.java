@@ -11,7 +11,6 @@ import org.mtr.core.Main;
 import org.mtr.core.data.*;
 import org.mtr.core.generated.data.VehicleSchema;
 import org.mtr.core.serializer.JsonReader;
-import org.mtr.core.serializer.ReaderBase;
 import org.mtr.core.tool.Utilities;
 import org.mtr.libraries.com.google.gson.JsonObject;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectAVLTreeMap;
@@ -31,10 +30,6 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 
 	protected VehicleMixin(TransportMode transportMode, Data data) {
 		super(transportMode, data);
-	}
-
-	protected VehicleMixin(ReaderBase readerBase, Data data) {
-		super(readerBase, data);
 	}
 
 	@Shadow

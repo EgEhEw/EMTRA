@@ -7,7 +7,6 @@ import com.egehew.emtra.duck.ISidingVehicles;
 import org.mtr.core.data.*;
 import org.mtr.core.generated.data.SidingSchema;
 import org.mtr.core.operation.ArrivalResponse;
-import org.mtr.core.serializer.ReaderBase;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2ObjectAVLTreeMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArraySet;
@@ -23,10 +22,6 @@ public abstract class SidingMixin extends SidingSchema implements ISidingVehicle
 
 	protected SidingMixin(double railLength, Position position1, Position position2, TransportMode transportMode, Data data) {
 		super(railLength, position1, position2, transportMode, data);
-	}
-
-	protected SidingMixin(ReaderBase readerBase, Data data) {
-		super(readerBase, data);
 	}
 
 	@Shadow

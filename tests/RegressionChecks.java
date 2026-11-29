@@ -1,3 +1,5 @@
+import com.egehew.emtra.compat.AlternatePlatformConfig;
+import com.egehew.emtra.compat.AlternatePlatformConfig.Provider;
 import com.egehew.emtra.compat.EmtraMixinPlugin;
 import com.egehew.emtra.compat.MagicMtrCompat;
 import com.egehew.emtra.data.ArrivalRouting;
@@ -17,6 +19,7 @@ import org.objectweb.asm.tree.analysis.Analyzer;
 import org.objectweb.asm.tree.analysis.BasicVerifier;
 
 import java.lang.reflect.Field;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.jar.JarFile;
@@ -33,6 +36,7 @@ public final class RegressionChecks {
         check(!MagicMtrCompat.isPresent(), "Magic must remain optional");
         testArrivals();
         testRouting();
+        testProviderConfig();
         testMixinTargets();
         testPidsTextBatch();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
@@ -149,6 +153,15 @@ public final class RegressionChecks {
         check(!plugin.shouldApplyMixin("", "com.egehew.emtra.mixin.ArrivalsRequestCompatMixin"), "No Magic request patch without Magic");
     }
 
+    private static void testProviderConfig() throws Exception {
+        Path config = Path.of("config", "emtra-common.properties");
+        check(AlternatePlatformConfig.getConfiguredProvider() == Provider.EMTRA, "Default provider remains EMTRA");
+        check(Files.readString(config).contains("alternatePlatformSystem=EMTRA"), "Write the default config on first launch");
+        AlternatePlatformConfig.setConfiguredProvider(Provider.MAGIC);
+        check(AlternatePlatformConfig.getConfiguredProvider() == Provider.MAGIC, "Select only one provider in the config");
+        check(Files.readString(config).contains("alternatePlatformSystem=MAGIC"), "Persist the new provider for the next launch");
+    }
+
     private static void testPidsTextBatch() throws Exception {
         final String descriptor = "(Ljava/lang/String;IIIZI)V";
         final ClassNode holder = new ClassNode();
@@ -189,7 +202,18 @@ public final class RegressionChecks {
     private static void testMagicBytecode(Path magicJar) throws Exception {
         EmtraMixinPlugin plugin = new EmtraMixinPlugin();
         Field present = EmtraMixinPlugin.class.getDeclaredField("magicPresent"); present.setAccessible(true); present.set(plugin, true);
+        EmtraMixinPlugin magicProvider = new EmtraMixinPlugin();
+        present.set(magicProvider, true);
+        Field emtraRouting = EmtraMixinPlugin.class.getDeclaredField("emtraRouting"); emtraRouting.setAccessible(true); emtraRouting.set(magicProvider, false);
         check(!plugin.shouldApplyMixin("", "com.egehew.emtra.mixin.DashboardScreenMixin"), "EMTRA menu is hidden when Magic supplies the UI");
+        for (String name : List.of("VehicleMixin", "VehicleExtraDataMixin", "VehicleExtraDataSchemaMixin", "SidingMixin",
+                "SidingPathFinderAccessor", "RoutePlatformDataMixin", "ArrivalsRequestCompatMixin")) {
+            check(plugin.shouldApplyMixin("", "com.egehew.emtra.mixin." + name), "EMTRA routing uses " + name);
+            check(!magicProvider.shouldApplyMixin("", "com.egehew.emtra.mixin." + name), "MAGIC routing leaves " + name + " disabled");
+        }
+        for (String name : List.of("RoutePlatformDataSchemaMixin", "DepotMixin", "DepotSchemaMixin")) {
+            check(magicProvider.shouldApplyMixin("", "com.egehew.emtra.mixin." + name), "MAGIC mode preserves saved data through " + name);
+        }
         int disabled = 0, redirected = 0;
         try (JarFile jar = new JarFile(magicJar.toFile())) {
             for (String name : List.of("VehicleAlternativePlatformRerouteMixin", "DepotAlternativePlatformMixin", "SidingDivertedArrivalsMixin",
@@ -210,6 +234,8 @@ public final class RegressionChecks {
                     if (method.name.startsWith("jme$")) method.name = "handler$test$" + method.name;
                 }
                 byte[] before = writeClass(node);
+                magicProvider.postApply("test", node, "test", null);
+                check(Arrays.equals(before, writeClass(node)), "MAGIC routing keeps the original bytecode of " + name);
                 plugin.postApply("test", node, "test", null);
                 boolean unchanged = Arrays.equals(before, writeClass(node));
                 if (name.contains("Dashboard") || name.contains("Timetable") || name.contains("ExtraData") || name.contains("MinimumDwell")) {

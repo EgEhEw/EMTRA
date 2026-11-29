@@ -29,9 +29,6 @@ public final class MeshSubdivision {
 	/** Never let one mesh grow past this many times its triangles (pathological models stay as they are). */
 	private static final int MAX_GROWTH = 32;
 
-	private static long statBefore, statAfter, statNanos;
-	private static long lastLog;
-
 	private MeshSubdivision() {
 	}
 
@@ -40,7 +37,6 @@ public final class MeshSubdivision {
 		for (final Face face : faces) {
 			if (face.vertices.length != 3) return; // only triangulated meshes
 		}
-		final long start = System.nanoTime();
 		final int before = faces.size();
 		final List<Face> output = new ArrayList<>(before * 2);
 		final List<Vertex[]> polygons = new ArrayList<>();
@@ -87,15 +83,6 @@ public final class MeshSubdivision {
 		}
 		faces.clear();
 		faces.addAll(output);
-
-		statBefore += before;
-		statAfter += output.size();
-		statNanos += System.nanoTime() - start;
-		final long now = System.nanoTime();
-		if (now - lastLog > 10_000_000_000L) {
-			lastLog = now;
-			EmtraMod.LOGGER.info("[EMTRA] Shadow-safe model split: {} -> {} triangles in {} ms so far", statBefore, statAfter, statNanos / 1_000_000);
-		}
 	}
 
 	private static boolean crossesGrid(Vertex a, Vertex b, Vertex c) {
