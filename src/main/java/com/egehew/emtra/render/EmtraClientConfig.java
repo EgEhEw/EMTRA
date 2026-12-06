@@ -26,6 +26,8 @@ public final class EmtraClientConfig {
 	public static volatile int SWAY_VERTICAL;
 	public static volatile int SWAY_BRAKE_PITCH;
 	public static final int SWAY_MAX_PERCENT = 200;
+	/** Max render distance in blocks for station/railway signs (0 = unlimited loaded chunks). */
+	public static volatile int STATION_SIGN_RENDER_DISTANCE;
 	/** Log draw call statistics every 10 seconds. */
 	public static volatile boolean RENDER_STATS;
 	/** Write vehicle sound and OpenAL details to logs/emtra-sound.log once a second (for debugging sound problems). */
@@ -85,6 +87,7 @@ public final class EmtraClientConfig {
 		defaults.setProperty("advancedSwayVertical", "100");
 		defaults.setProperty("advancedSwayBrakePitch", "100");
 		defaults.setProperty("renderStats", "false");
+		defaults.setProperty("stationSignRenderDistance", "160");
 		defaults.setProperty("soundDebug", "false");
 		defaults.setProperty("swayDebug", "false");
 		defaults.setProperty("subdivideModels", "true");
@@ -119,6 +122,7 @@ public final class EmtraClientConfig {
 		SWAY_VERTICAL = integer(properties, "advancedSwayVertical", 100, 0, SWAY_MAX_PERCENT);
 		SWAY_BRAKE_PITCH = integer(properties, "advancedSwayBrakePitch", 100, 0, SWAY_MAX_PERCENT);
 		RENDER_STATS = bool(properties, "renderStats", false);
+		STATION_SIGN_RENDER_DISTANCE = integer(properties, "stationSignRenderDistance", 160, 0, 512);
 		SOUND_DEBUG = bool(properties, "soundDebug", false);
 		SWAY_DEBUG = bool(properties, "swayDebug", false);
 		SUBDIVIDE_MODELS = bool(properties, "subdivideModels", true);
@@ -146,6 +150,7 @@ public final class EmtraClientConfig {
 		properties.setProperty("advancedSwayVertical", String.valueOf(SWAY_VERTICAL));
 		properties.setProperty("advancedSwayBrakePitch", String.valueOf(SWAY_BRAKE_PITCH));
 		properties.setProperty("renderStats", String.valueOf(RENDER_STATS));
+		properties.setProperty("stationSignRenderDistance", String.valueOf(STATION_SIGN_RENDER_DISTANCE));
 		properties.setProperty("soundDebug", String.valueOf(SOUND_DEBUG));
 		properties.setProperty("swayDebug", String.valueOf(SWAY_DEBUG));
 		properties.setProperty("subdivideModels", String.valueOf(SUBDIVIDE_MODELS));

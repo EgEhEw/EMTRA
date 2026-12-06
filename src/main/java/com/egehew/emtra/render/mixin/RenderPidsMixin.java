@@ -1,5 +1,6 @@
 package com.egehew.emtra.render.mixin;
 
+import com.egehew.emtra.render.DoorCheckCache;
 import com.egehew.emtra.render.PidsTextGraphics;
 import org.mtr.mapping.mapper.GraphicsHolder;
 import org.mtr.mod.render.RenderPIDS;
@@ -17,5 +18,15 @@ public abstract class RenderPidsMixin {
 		} else {
 			graphics.drawText(text, x, y, color, shadow, light);
 		}
+	}
+
+	@Redirect(
+			method = "render(Lorg/mtr/mod/block/BlockPIDSBase$BlockEntityBase;Lorg/mtr/mapping/holder/BlockPos;Lorg/mtr/mapping/holder/Direction;Lorg/mtr/libraries/it/unimi/dsi/fastutil/objects/ObjectArrayList;Lorg/mtr/mapping/mapper/GraphicsHolder;Lorg/mtr/mapping/holder/Vector3d;)V",
+			at = @At(value = "INVOKE", target = "Lorg/mtr/mod/data/IGui;isCjk(Ljava/lang/String;)Z", remap = false),
+			require = 0,
+			remap = false
+	)
+	private boolean emtra$fastIsCjk(String text) {
+		return DoorCheckCache.isCjk(text);
 	}
 }

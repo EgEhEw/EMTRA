@@ -29,10 +29,38 @@ import com.egehew.emtra.render.mixin.RenderCallAccessor;
  * Render thread only.
  */
 public final class MtrInstancer {
-	private static int vbo;
+	private static final int RING_SIZE = 4;
+	private static final List<BufferSlot>[] RINGS = createRings();
+	private static final int[] RING_POS = new int[RING_SIZE];
+	private static int ringIndex;
+	private static boolean frameHook;
+	private static int fallbackVbo;
+
+	private static final IdentityHashMap<VertexArray, ArrayList<RenderCallAccessor>> GROUPS = new IdentityHashMap<>(32);
+	private static final ArrayList<VertexArray> ORDER = new ArrayList<>(32);
+	private static final ArrayList<Layout> LAYOUTS = new ArrayList<>(32);
+	private static final ArrayList<ArrayList<RenderCallAccessor>> LIST_POOL = new ArrayList<>(32);
+	private static final ArrayList<Layout> LAYOUT_POOL = new ArrayList<>(32);
+
 	private static ByteBuffer buf;
 	private static boolean broken;
 	private static long statCalls, statDraws, lastLog = System.nanoTime();
+
+	@SuppressWarnings("unchecked")
+	private static List<BufferSlot>[] createRings() {
+		List<BufferSlot>[] rings = new List[RING_SIZE];
+		for (int i = 0; i < RING_SIZE; i++) {
+			rings[i] = new ArrayList<>(16);
+		}
+		return rings;
+	}
+
+	/** Called at the start of MainRenderer.render so each pass gets a fresh VBO ring slice. */
+	public static void beginFrame() {
+		frameHook = true;
+		ringIndex = (ringIndex + 1) & (RING_SIZE - 1);
+		RING_POS[ringIndex] = 0;
+	}
 
 	/** @return true if the whole list was drawn; false to let the original loop run. */
 	public static boolean drawAll(List<?> calls) {
@@ -43,56 +71,57 @@ public final class MtrInstancer {
 			if (!(first instanceof RenderCallAccessor)) return false;
 			MaterialProperties mp0 = ((RenderCallAccessor) first).emtra$vertexArray().materialProperties;
 			if (mp0 == null || mp0.translucent) return false; // draw order matters for translucent batches
-			IdentityHashMap<VertexArray, List<RenderCallAccessor>> groups = new IdentityHashMap<>();
-			List<VertexArray> order = new ArrayList<>();
-			for (Object o : calls) {
-				RenderCallAccessor c = (RenderCallAccessor) o;
+			GROUPS.clear();
+			ORDER.clear();
+			LAYOUTS.clear();
+			for (int i = 0, n = calls.size(); i < n; i++) {
+				RenderCallAccessor c = (RenderCallAccessor) calls.get(i);
 				VertexArray va = c.emtra$vertexArray();
-				List<RenderCallAccessor> g = groups.get(va);
+				ArrayList<RenderCallAccessor> g = GROUPS.get(va);
 				if (g == null) {
-					g = new ArrayList<>();
-					groups.put(va, g);
-					order.add(va);
+					g = borrowList();
+					GROUPS.put(va, g);
+					ORDER.add(va);
 				}
 				g.add(c);
 			}
 			// Pass 1: write the per-instance data of every instanceable group into one buffer.
 			ByteBuffer b = ensure(0);
-			List<Layout> layouts = new ArrayList<>(order.size());
-			for (VertexArray va : order) {
-				List<RenderCallAccessor> g = groups.get(va);
+			for (int i = 0, n = ORDER.size(); i < n; i++) {
+				VertexArray va = ORDER.get(i);
+				ArrayList<RenderCallAccessor> g = GROUPS.get(va);
 				Layout layout = g.size() < 2 ? null : layout(va, g);
 				if (layout != null) {
 					b = grow(b, layout.stride * g.size());
 					layout.offset = b.position();
 					write(b, layout, g);
 				}
-				layouts.add(layout);
+				LAYOUTS.add(layout);
 			}
-			// Pass 2: one upload, then draw in the original order (instanced groups read from their offset).
+			// Pass 2: one upload into a ring slot (or fallback VBO), then draw in the original order.
+			int activeVbo = 0;
 			if (b.position() > 0) {
 				b.flip();
-				if (vbo == 0) vbo = GL33.glGenBuffers();
-				GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, vbo);
-				GL33.glBufferData(GL33.GL_ARRAY_BUFFER, b, GL33.GL_STREAM_DRAW);
-				GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, 0);
+				activeVbo = uploadBuffer(b);
 			}
-			for (int i = 0; i < order.size(); i++) {
-				VertexArray va = order.get(i);
-				List<RenderCallAccessor> g = groups.get(va);
-				Layout layout = layouts.get(i);
+			for (int i = 0, n = ORDER.size(); i < n; i++) {
+				VertexArray va = ORDER.get(i);
+				ArrayList<RenderCallAccessor> g = GROUPS.get(va);
+				Layout layout = LAYOUTS.get(i);
 				if (layout == null) {
-					for (RenderCallAccessor c : g) c.emtra$draw();
+					for (int j = 0, gn = g.size(); j < gn; j++) g.get(j).emtra$draw();
 					statDraws += g.size();
 				} else {
-					draw(va, layout, g.size());
+					draw(va, layout, g.size(), activeVbo);
 					statDraws++;
 				}
 				statCalls += g.size();
 			}
+			recycle();
 			log();
 			return true;
 		} catch (Throwable t) {
+			recycle();
 			broken = true; // never retry, fall back to MTR's own path
 			System.err.println("[EMTRA] Instanced rendering disabled after an error: " + t);
 			t.printStackTrace();
@@ -100,19 +129,86 @@ public final class MtrInstancer {
 		}
 	}
 
+	private static int uploadBuffer(ByteBuffer b) {
+		int bytes = b.remaining();
+		if (!frameHook) {
+			if (fallbackVbo == 0) fallbackVbo = GL33.glGenBuffers();
+			GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, fallbackVbo);
+			GL33.glBufferData(GL33.GL_ARRAY_BUFFER, b, GL33.GL_STREAM_DRAW);
+			GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, 0);
+			return fallbackVbo;
+		}
+		List<BufferSlot> ring = RINGS[ringIndex];
+		int pos = RING_POS[ringIndex]++;
+		BufferSlot slot;
+		if (pos < ring.size()) {
+			slot = ring.get(pos);
+		} else {
+			slot = new BufferSlot();
+			ring.add(slot);
+		}
+		if (slot.vbo == 0) slot.vbo = GL33.glGenBuffers();
+		GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, slot.vbo);
+		if (slot.capacity < bytes) {
+			slot.capacity = Math.max(bytes, 1 << 16) * 3 / 2;
+			GL33.glBufferData(GL33.GL_ARRAY_BUFFER, slot.capacity, GL33.GL_STREAM_DRAW);
+		}
+		GL33.glBufferSubData(GL33.GL_ARRAY_BUFFER, 0L, b);
+		GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, 0);
+		return slot.vbo;
+	}
+
+	private static ArrayList<RenderCallAccessor> borrowList() {
+		int n = LIST_POOL.size();
+		return n > 0 ? LIST_POOL.remove(n - 1) : new ArrayList<>(16);
+	}
+
+	private static Layout borrowLayout(VertexAttributeState material, boolean col, boolean lit, boolean ovl) {
+		int n = LAYOUT_POOL.size();
+		Layout l = n > 0 ? LAYOUT_POOL.remove(n - 1) : new Layout();
+		l.init(material, col, lit, ovl);
+		return l;
+	}
+
+	private static void recycle() {
+		for (int i = 0, n = ORDER.size(); i < n; i++) {
+			ArrayList<RenderCallAccessor> g = GROUPS.get(ORDER.get(i));
+			if (g != null) {
+				g.clear();
+				if (LIST_POOL.size() < 256) LIST_POOL.add(g);
+			}
+		}
+		for (int i = 0, n = LAYOUTS.size(); i < n; i++) {
+			Layout l = LAYOUTS.get(i);
+			if (l != null) {
+				l.material = null;
+				if (LAYOUT_POOL.size() < 256) LAYOUT_POOL.add(l);
+			}
+		}
+		GROUPS.clear();
+		ORDER.clear();
+		LAYOUTS.clear();
+	}
+
+	private static final class BufferSlot {
+		int vbo;
+		int capacity;
+	}
+
 	/** Attribute layout of one instanceable group, or null from layout() if MTR's own path must draw it. */
 	private static final class Layout {
-		final VertexAttributeState material;
-		final boolean col, lit, ovl;
-		final int stride;
+		VertexAttributeState material;
+		boolean col, lit, ovl;
+		int stride;
 		int offset;
 
-		Layout(VertexAttributeState material, boolean col, boolean lit, boolean ovl) {
+		void init(VertexAttributeState material, boolean col, boolean lit, boolean ovl) {
 			this.material = material;
 			this.col = col;
 			this.lit = lit;
 			this.ovl = ovl;
-			stride = 64 + (col ? 16 : 0) + (lit ? 8 : 0) + (ovl ? 8 : 0);
+			this.stride = 64 + (col ? 16 : 0) + (lit ? 8 : 0) + (ovl ? 8 : 0);
+			this.offset = 0;
 		}
 	}
 
@@ -140,7 +236,7 @@ public final class MtrInstancer {
 				return null;
 			}
 		}
-		return new Layout(ms, col, lit, ovl);
+		return borrowLayout(ms, col, lit, ovl);
 	}
 
 	private static void write(ByteBuffer b, Layout layout, List<RenderCallAccessor> g) {
@@ -166,11 +262,11 @@ public final class MtrInstancer {
 		}
 	}
 
-	private static void draw(VertexArray va, Layout layout, int n) {
+	private static void draw(VertexArray va, Layout layout, int n, int activeVbo) {
 		final int stride = layout.stride;
 		long off = layout.offset;
 		va.bind();
-		GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, vbo);
+		GL33.glBindBuffer(GL33.GL_ARRAY_BUFFER, activeVbo);
 		int mloc = VertexAttributeType.MATRIX_MODEL.location;
 		for (int k = 0; k < 4; k++) {
 			GL33.glEnableVertexAttribArray(mloc + k);

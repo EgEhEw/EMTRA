@@ -102,16 +102,31 @@ public final class StationSignRendering {
 				}
 				final ClientChunkManager chunks = world.getChunkManager();
 				final BlockRenderView lightView = BlockRenderView.cast(world);
-				final Vector3d camera = OptimizedRenderer.renderingShadows() ? null : client.getGameRendererMapped().getCamera().getPos();
+				final Vector3d cameraPos = client.getGameRendererMapped().getCamera().getPos();
+				final Vector3d camera = OptimizedRenderer.renderingShadows() ? null : cameraPos;
+				final int maxDist = EmtraClientConfig.STATION_SIGN_RENDER_DISTANCE;
+				final double maxDistSq = maxDist > 0 ? (double) maxDist * maxDist : Double.POSITIVE_INFINITY;
+				final double camX = cameraPos.getXMapped();
+				final double camY = cameraPos.getYMapped();
+				final double camZ = cameraPos.getZMapped();
 				drawing = true;
 				try {
 					for (final Map.Entry<BlockEntityExtension, Sign> entry : SIGNS.entrySet()) {
 						final BlockEntityExtension entity = entry.getKey();
 						final Sign sign = entry.getValue();
 						final World entityWorld = entity.getWorld2();
-						if (entityWorld != null && entityWorld.data == world.data && !entity.isRemoved2()
-								&& chunks.isChunkLoaded(sign.x >> 4, sign.z >> 4) && frustum.isVisible(sign.bounds)) {
-							draw(dispatcher, entity, sign, lightView, graphics, offset, camera);
+						if (entityWorld != null && entityWorld.data == world.data && !entity.isRemoved2()) {
+							if (maxDist > 0) {
+								final double dx = sign.x + 0.5 - camX;
+								final double dy = sign.y + 0.5 - camY;
+								final double dz = sign.z + 0.5 - camZ;
+								if (dx * dx + dy * dy + dz * dz > maxDistSq) {
+									continue;
+								}
+							}
+							if (chunks.isChunkLoaded(sign.x >> 4, sign.z >> 4) && frustum.isVisible(sign.bounds)) {
+								draw(dispatcher, entity, sign, lightView, graphics, offset, camera);
+							}
 						}
 					}
 				} finally {

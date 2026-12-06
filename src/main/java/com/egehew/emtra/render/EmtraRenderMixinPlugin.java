@@ -20,6 +20,9 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 
 	@Override
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+		if (mixinClassName.endsWith(".JcmUtilCanOpenDoorsMixin")) {
+			return EmtraRenderMixinPlugin.class.getClassLoader().getResource("com/lx862/jcm/mod/util/MTRUtil.class") != null;
+		}
 		return true;
 	}
 

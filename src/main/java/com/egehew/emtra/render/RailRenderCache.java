@@ -1,5 +1,7 @@
 package com.egehew.emtra.render;
 
+import com.egehew.emtra.render.mixin.OptimizedModelAccessor;
+import com.egehew.emtra.render.mixin.OptimizedRendererAccessor;
 import org.joml.Matrix4f;
 import org.mtr.core.data.Rail;
 import org.mtr.mapping.holder.BlockPos;
@@ -13,6 +15,10 @@ import org.mtr.mapping.mapper.GraphicsHolder;
 import org.mtr.mapping.mapper.MinecraftClientHelper;
 import org.mtr.mapping.mapper.OptimizedModel;
 import org.mtr.mapping.mapper.OptimizedRenderer;
+import org.mtr.mapping.render.batch.BatchManager;
+import org.mtr.mapping.render.object.VertexArray;
+import org.mtr.mapping.render.shader.ModShaderHandler;
+import org.mtr.mapping.render.vertex.VertexAttributeState;
 import org.mtr.mod.render.MainRenderer;
 import org.mtr.mod.render.QueuedRenderLayer;
 import org.mtr.mod.resource.RailResource;
@@ -63,6 +69,9 @@ public final class RailRenderCache {
 		boolean lightValid;
 		/** Section of lightPos (see LightEvents). */
 		final long sectionKey;
+		/** Reused per-pass VertexAttributeState to avoid allocating Matrix4f + VertexAttributeState per rail segment per frame. */
+		VertexAttributeState mainState;
+		VertexAttributeState shadowState;
 
 		Instance(OptimizedRenderer renderer, OptimizedModel model, Matrix4f matrix, double offsetX, double offsetY, double offsetZ, int color, int light, ClientWorld world, BlockPos lightPos) {
 			this.renderer = renderer;
@@ -79,6 +88,19 @@ public final class RailRenderCache {
 			this.world = world;
 			this.lightPos = lightPos;
 			sectionKey = lightPos == null ? Long.MIN_VALUE : LightEvents.blockSectionKey(lightPos.getX(), lightPos.getY(), lightPos.getZ());
+		}
+
+		VertexAttributeState stateFor(boolean shadow) {
+			VertexAttributeState state = shadow ? shadowState : mainState;
+			if (state == null || state.color == null || state.color != color || state.lightmapUV == null || state.lightmapUV != light) {
+				state = new VertexAttributeState(color, light, new org.mtr.mapping.holder.Matrix4f(new Matrix4f()));
+				if (shadow) {
+					shadowState = state;
+				} else {
+					mainState = state;
+				}
+			}
+			return state;
 		}
 
 		/** Same light MTR computes for the segment every frame: packed block and sky light at the segment start. */
@@ -252,7 +274,6 @@ public final class RailRenderCache {
 
 	private static final Map<Rail, Entry> CACHE = new IdentityHashMap<>();
 	private static final Matrix4f SAVED = new Matrix4f();
-	private static final Matrix4f TEMP = new Matrix4f();
 
 
 	private static Capture scheduling;
@@ -523,6 +544,7 @@ public final class RailRenderCache {
 		SAVED.set(pose);
 		final double ox = offset.getXMapped(), oy = offset.getYMapped(), oz = offset.getZMapped();
 		final List<Instance> instances = batch.instances;
+		final boolean shadow = ModShaderHandler.renderingShadows();
 		try {
 			for (int i = 0, n = instances.size(); i < n; i++) {
 				final Instance instance = instances.get(i);
@@ -533,12 +555,15 @@ public final class RailRenderCache {
 				if (refreshAll || !instance.lightValid || dirty && batch.isDirty(instance.sectionKey)) {
 					instance.refreshLight();
 				}
-				TEMP.set(SAVED).translate((float) (instance.offsetX - ox), (float) (instance.offsetY - oy), (float) (instance.offsetZ - oz)).mul(instance.matrix);
-				pose.set(TEMP);
-				instance.renderer.queue(instance.model, graphicsHolder, instance.color, instance.light);
+				final VertexAttributeState state = instance.stateFor(shadow);
+				state.matrix4f.data.set(SAVED).translate((float) (instance.offsetX - ox), (float) (instance.offsetY - oy), (float) (instance.offsetZ - oz)).mul(instance.matrix);
+				final BatchManager batchManager = ((OptimizedRendererAccessor) (Object) instance.renderer).emtra$batchManager();
+				final List<VertexArray> parts = ((OptimizedModelAccessor) (Object) instance.model).emtra$uploadedParts();
+				for (int j = 0, pn = parts.size(); j < pn; j++) {
+					batchManager.queue(parts.get(j), state);
+				}
 			}
 		} finally {
-			pose.set(SAVED);
 			// Only now: isDirty reads the list while the instances are checked.
 			batch.dirtyCount = 0;
 		}
