@@ -41,6 +41,9 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 
 	@Override
 	public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+		if (mixinClassName.endsWith(".VehicleSeatPoseMixin") && !VehicleSeatPosePatch.apply(targetClass)) {
+			System.err.println("[EMTRA] Could not apply the seated player animation to " + targetClassName);
+		}
 		if (mixinClassName.endsWith(".GraphicsHolderMixin")) {
 			try {
 				PidsTextPatch.apply(targetClass);

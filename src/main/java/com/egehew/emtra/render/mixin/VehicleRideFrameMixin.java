@@ -2,11 +2,16 @@ package com.egehew.emtra.render.mixin;
 
 import com.egehew.emtra.render.SwayDebug;
 import com.egehew.emtra.render.VehicleMotion;
+import com.egehew.emtra.render.VehicleSeats;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectObjectImmutablePair;
 import org.mtr.mapping.holder.Box;
+import org.mtr.mapping.holder.ClientPlayerEntity;
+import org.mtr.mapping.holder.Entity;
+import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.Vector3d;
+import org.mtr.mapping.mapper.EntityHelper;
 import org.mtr.mapping.mapper.OptimizedRenderer;
 import org.mtr.mod.client.GangwayMovementPositions;
 import org.mtr.mod.client.VehicleRidingMovement;
@@ -28,10 +33,23 @@ public abstract class VehicleRideFrameMixin {
 	@Shadow private static double ridingVehicleY;
 	@Shadow private static double ridingVehicleZ;
 	@Shadow private static boolean isOnGangway;
+	@Shadow private static int ridingVehicleCooldown;
+	@Shadow private static int ridingVehicleCarNumberCacheOld;
+	@Shadow private static Vector3d ridingPositionCacheOld;
 	@Shadow private static Vector3d ridingPositionCache;
 	@Shadow private static Double ridingYawDifference;
+	@Shadow private static double previousVehicleYaw;
+	@Shadow private static long sendPositionUpdateTime;
 	@Unique private static long emtra$headingVehicle;
 	@Unique private static double emtra$previousTrackYaw;
+	@Unique private static VehicleSeats.Seat emtra$seat;
+	@Unique private static Vector3d emtra$standingPosition;
+	@Unique private static long emtra$seatedVehicle;
+
+	@Shadow
+	private static void movePlayer(double x, double y, double z) {
+		throw new AssertionError();
+	}
 
 	@Unique
 	private static final String EMTRA_MOVE_PLAYER = "movePlayer(JJILorg/mtr/libraries/it/unimi/dsi/fastutil/objects/ObjectArrayList;"
@@ -41,6 +59,10 @@ public abstract class VehicleRideFrameMixin {
 	@Inject(method = "startRiding", at = @At("HEAD"), cancellable = true)
 	private static void emtra$keepRideAcrossFrames(ObjectArrayList<Box> floors, long depot, long siding, long vehicle, int car,
 			double x, double y, double z, double yaw, CallbackInfo ci) {
+		if (emtra$seat != null && emtra$seatedVehicle == vehicle && emtra$isAlreadyRiding(vehicle)) {
+			ci.cancel();
+			return;
+		}
 		if (!emtra$advancedRideFrame()) return;
 		if (OptimizedRenderer.renderingShadows() || emtra$isAlreadyRiding(vehicle)) {
 			// startRiding clears MTR's current and previous camera offsets even for a passenger
@@ -53,7 +75,76 @@ public abstract class VehicleRideFrameMixin {
 
 	@Inject(method = EMTRA_MOVE_PLAYER, at = @At("HEAD"), cancellable = true)
 	private static void emtra$moveRiderOnlyInMainPass(CallbackInfo ci) {
-		if (emtra$advancedRideFrame() && OptimizedRenderer.renderingShadows()) ci.cancel();
+		if ((emtra$advancedRideFrame() || emtra$seat != null) && OptimizedRenderer.renderingShadows()) ci.cancel();
+	}
+
+	@Inject(method = EMTRA_MOVE_PLAYER, at = @At("HEAD"), cancellable = true, require = 1)
+	private static void emtra$moveSeatedRider(long elapsed, long vehicle, int car, ObjectArrayList<?> floors,
+			GangwayMovementPositions previous, GangwayMovementPositions front, GangwayMovementPositions rear,
+			PositionAndRotation body, CallbackInfo ci) {
+		VehicleSeats.Car seatCar = VehicleSeats.currentCar;
+		if (seatCar == null || !emtra$isAlreadyRiding(vehicle) || ridingVehicleCarNumber != car) return;
+
+		ClientPlayerEntity player = seatCar.player();
+		boolean canUseSeat = VehicleSeats.canUseSeat(player);
+		VehicleSeats.SeatClick click = VehicleSeats.updateClickTarget(canUseSeat && !isOnGangway ? seatCar : null);
+		if (!canUseSeat) return;
+		if (emtra$seat != null) {
+			if ((click != null && click.stand()) || player.isSneaking() || emtra$seat.resource() != seatCar.resource()
+					|| !seatCar.matches(emtra$seat.condition())) {
+				emtra$setCoordinates(emtra$standingPosition);
+				emtra$clearSeat();
+				sendPositionUpdateTime = 1;
+				return;
+			}
+		} else {
+			if (click == null || click.stand() || player.isSneaking() || !seatCar.matches(click.seat().condition())) return;
+			emtra$standingPosition = new Vector3d(ridingVehicleX, ridingVehicleY, ridingVehicleZ);
+			emtra$seat = click.seat();
+			emtra$seatedVehicle = vehicle;
+			VehicleSeats.setSeatedPlayer(player);
+			sendPositionUpdateTime = 1;
+		}
+
+		// Keep MTR's usual player position, camera and network fields in car-local coordinates.
+		emtra$setCoordinates(emtra$seat.base());
+		ridingVehicleCooldown = 0;
+		Vector3d position = body.transformForwards(ridingPositionCache, Vector3d::rotateX, Vector3d::rotateY, Vector3d::add);
+		movePlayer(position.getXMapped(), position.getYMapped(), position.getZMapped());
+		Entity entity = new Entity(player.data);
+		double yaw = EntityHelper.getYaw(entity);
+		double turn = emtra$shortestArc(previousVehicleYaw - body.yaw);
+		EntityHelper.setYaw(entity, (float) (yaw + Math.toDegrees(turn)));
+		ridingYawDifference = Math.abs(turn) > 0.001 ? previousVehicleYaw + Math.toRadians(yaw) : null;
+		previousVehicleYaw = body.yaw;
+		ci.cancel();
+	}
+
+	@Inject(method = "tick", at = @At("TAIL"), require = 1)
+	private static void emtra$clearSeatAfterLeavingVehicle(CallbackInfo ci) {
+		if (ridingVehicleId == 0) VehicleSeats.updateClickTarget(null);
+		if (emtra$seat == null) return;
+		ClientPlayerEntity player = MinecraftClient.getInstance().getPlayerMapped();
+		if (ridingVehicleId != emtra$seatedVehicle || !VehicleSeats.canUseSeat(player)
+				|| !VehicleSeats.isSeatedPlayer(player.data)) emtra$clearSeat();
+	}
+
+	@Unique
+	private static void emtra$setCoordinates(Vector3d position) {
+		ridingVehicleX = position.getXMapped();
+		ridingVehicleY = position.getYMapped();
+		ridingVehicleZ = position.getZMapped();
+		ridingPositionCache = position;
+		ridingPositionCacheOld = position;
+		ridingVehicleCarNumberCacheOld = ridingVehicleCarNumber;
+	}
+
+	@Unique
+	private static void emtra$clearSeat() {
+		emtra$seat = null;
+		emtra$standingPosition = null;
+		emtra$seatedVehicle = 0;
+		VehicleSeats.setSeatedPlayer(null);
 	}
 
 	@Inject(method = EMTRA_MOVE_PLAYER, at = @At("HEAD"))

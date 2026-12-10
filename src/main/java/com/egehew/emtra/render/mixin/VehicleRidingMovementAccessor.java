@@ -10,4 +10,9 @@ public interface VehicleRidingMovementAccessor {
 	static long emtra$getRidingVehicleId() {
 		throw new AssertionError();
 	}
+
+	@Accessor(value = "ridingVehicleCarNumber", remap = false)
+	static int emtra$getRidingVehicleCarNumber() {
+		throw new AssertionError();
+	}
 }

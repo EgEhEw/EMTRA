@@ -44,7 +44,7 @@ classpath = [
     cache / f'forge_gradle/minecraft_user_repo/net/minecraftforge/forge/{mc}-{forge}_mapped_official_{mc}/forge-{mc}-{forge}_mapped_official_{mc}.jar',
     cached('net.minecraftforge', 'javafmllanguage', f'{mc}-{forge}'),
     cached('net.minecraftforge', 'fmlcore', f'{mc}-{forge}'),
-    cached('net.minecraftforge', 'mergetool-api', '1.0'),
+    cached('net.minecraftforge', 'mergetool', '1.1.7'),
     cached('org.spongepowered', 'mixin', '0.8.5'),
     cached('com.google.code.findbugs', 'jsr305', '3.0.2'),
     cached('org.apache.logging.log4j', 'log4j-api', '2.20.0', any_version=True),
