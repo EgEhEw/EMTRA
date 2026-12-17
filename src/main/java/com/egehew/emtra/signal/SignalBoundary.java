@@ -41,6 +41,8 @@ public final class SignalBoundary {
 
 	public final String[] modelIds = new String[]{SignalModelIds.NONE_ID, SignalModelIds.NONE_ID};
 
+	public final String[] aspectConfigs = new String[]{"", ""};
+
 	@Nullable
 	public final UUID[] groups = new UUID[]{null, null};
 
@@ -99,6 +101,14 @@ public final class SignalBoundary {
 
 	public void setModelId(boolean forward, @Nullable String modelId) {
 		modelIds[sideIndex(forward)] = SignalModelIds.normalize(modelId);
+	}
+
+	public String getAspectConfig(boolean forward) {
+		return aspectConfigs[sideIndex(forward)];
+	}
+
+	public void setAspectConfig(boolean forward, @Nullable String aspectConfig) {
+		aspectConfigs[sideIndex(forward)] = SignalAspectConfig.normalize(aspectConfig);
 	}
 
 	@Nullable
@@ -167,7 +177,12 @@ public final class SignalBoundary {
 	}
 
 	public void putBox(long boxPosLong, boolean forward, SignalType type, @Nullable String modelId, boolean forcedRed) {
+		putBox(boxPosLong, forward, type, modelId, "", forcedRed);
+	}
+
+	public void putBox(long boxPosLong, boolean forward, SignalType type, @Nullable String modelId, @Nullable String aspectConfig, boolean forcedRed) {
 		final String normalizedModel = SignalModelIds.normalize(modelId);
+		final String normalizedAspect = SignalAspectConfig.normalize(aspectConfig);
 		final int idx = sideIndex(forward);
 		final boolean wasEmpty = boxes[idx].isEmpty();
 		boxes[FORWARD].remove(boxPosLong);
@@ -175,8 +190,14 @@ public final class SignalBoundary {
 		if (wasEmpty) {
 			types[idx] = type;
 			modelIds[idx] = normalizedModel;
-		} else if (!normalizedModel.isEmpty() && modelIds[idx].isEmpty()) {
-			modelIds[idx] = normalizedModel;
+			aspectConfigs[idx] = normalizedAspect;
+		} else {
+			if (!normalizedModel.isEmpty() && modelIds[idx].isEmpty()) {
+				modelIds[idx] = normalizedModel;
+			}
+			if (!normalizedAspect.isEmpty() && aspectConfigs[idx].isEmpty()) {
+				aspectConfigs[idx] = normalizedAspect;
+			}
 		}
 		boxes[idx].put(boxPosLong, forcedRed);
 	}
@@ -249,6 +270,12 @@ public final class SignalBoundary {
 		obj.addProperty("typeB", types[BACKWARD].name());
 		obj.addProperty("modelF", modelIds[FORWARD].isEmpty() ? SignalModelIds.NONE_ALIAS : modelIds[FORWARD]);
 		obj.addProperty("modelB", modelIds[BACKWARD].isEmpty() ? SignalModelIds.NONE_ALIAS : modelIds[BACKWARD]);
+		if (!aspectConfigs[FORWARD].isEmpty()) {
+			obj.addProperty("aspectF", aspectConfigs[FORWARD]);
+		}
+		if (!aspectConfigs[BACKWARD].isEmpty()) {
+			obj.addProperty("aspectB", aspectConfigs[BACKWARD]);
+		}
 		obj.add("boxesF", writeBoxesJson(boxes[FORWARD]));
 		obj.add("boxesB", writeBoxesJson(boxes[BACKWARD]));
 		return obj;
@@ -284,6 +311,12 @@ public final class SignalBoundary {
 			}
 			if (obj.has("modelB")) {
 				boundary.modelIds[BACKWARD] = SignalModelIds.normalize(obj.get("modelB").getAsString());
+			}
+			if (obj.has("aspectF")) {
+				boundary.aspectConfigs[FORWARD] = SignalAspectConfig.normalize(obj.get("aspectF").getAsString());
+			}
+			if (obj.has("aspectB")) {
+				boundary.aspectConfigs[BACKWARD] = SignalAspectConfig.normalize(obj.get("aspectB").getAsString());
 			}
 			if (obj.has("boxesF") && obj.get("boxesF").isJsonArray()) {
 				readBoxesJson(obj.getAsJsonArray("boxesF"), boundary.boxes[FORWARD]);

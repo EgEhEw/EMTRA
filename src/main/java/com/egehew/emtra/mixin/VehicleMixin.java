@@ -12,11 +12,11 @@ import com.egehew.emtra.signal.SignalConfig;
 import org.mtr.core.Main;
 import org.mtr.core.data.*;
 import org.mtr.core.generated.data.VehicleSchema;
-import org.mtr.core.serializer.JsonReader;
 import org.mtr.core.tool.Utilities;
-import org.mtr.libraries.com.google.gson.JsonObject;
+import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongAVLTreeMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.Object2ObjectAVLTreeMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectImmutableList;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -26,6 +26,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 @Mixin(value = Vehicle.class, remap = false)
 public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
@@ -107,18 +108,173 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 	}
 
 	@Unique
-	private boolean emtra$isPlatformClaimedByAnotherVehicle(long platformId, double ourDistance) {
+	private boolean emtra$isVehiclePhysicallyOverlapping(
+			Vehicle otherVehicle,
+			@Nullable List<PathData> branchPath,
+			int branchStartIdx,
+			int branchEndIdx,
+			long targetPlatformId
+	) {
+		if (otherVehicle == null || otherVehicle.getId() == this.id || !otherVehicle.getIsOnRoute()
+				|| otherVehicle.vehicleExtraData == null || !((Object) otherVehicle instanceof IVehicle)) {
+			return false;
+		}
+		final ObjectImmutableList<PathData> otherPath = otherVehicle.vehicleExtraData.immutablePath;
+		if (otherPath.isEmpty()) {
+			return false;
+		}
+		final double otherHead = ((IVehicle) (Object) otherVehicle).emtra$getRailProgress();
+		final double otherTail = Math.max(0.0D, otherHead - otherVehicle.vehicleExtraData.getTotalVehicleLength());
+		if (emtra$intervalOverlapsBranch(otherPath, otherTail, otherHead, branchPath, branchStartIdx, branchEndIdx, targetPlatformId)) {
+			return true;
+		}
+		if ((Object) otherVehicle.vehicleExtraData instanceof IVehicleExtraData) {
+			final IVehicleExtraData otherExtra = (IVehicleExtraData) (Object) otherVehicle.vehicleExtraData;
+			final int r1 = (int) otherExtra.emtra$getRepeatIndex1();
+			final int r2 = (int) otherExtra.emtra$getRepeatIndex2();
+			if (r2 > 0 && r1 >= 0 && r1 < otherPath.size()) {
+				final double repeatStart = otherPath.get(r1).getStartDistance();
+				if (otherHead >= repeatStart && otherTail < repeatStart) {
+					final double totalDist = otherExtra.emtra$getTotalDistance();
+					final double wrapStart = Math.max(repeatStart, totalDist - (repeatStart - otherTail));
+					return emtra$intervalOverlapsBranch(otherPath, wrapStart, totalDist, branchPath, branchStartIdx, branchEndIdx, targetPlatformId);
+				}
+			}
+		}
+		return false;
+	}
+
+	@Unique
+	private static boolean emtra$intervalOverlapsBranch(
+			ObjectImmutableList<PathData> otherPath,
+			double intervalStart,
+			double intervalEnd,
+			@Nullable List<PathData> branchPath,
+			int branchStartIdx,
+			int branchEndIdx,
+			long targetPlatformId
+	) {
+		if (intervalEnd - intervalStart <= 1.0E-3D) {
+			return false;
+		}
+		final int headIdx = Utilities.getIndexFromConditionalList(otherPath, intervalEnd);
+		for (int i = Math.min(headIdx, otherPath.size() - 1); i >= 0; i--) {
+			final PathData opd = otherPath.get(i);
+			if (opd.getEndDistance() < intervalStart - 0.01D) {
+				break;
+			}
+			if (opd.getStartDistance() > intervalEnd + 0.01D) {
+				continue;
+			}
+			if (targetPlatformId != 0L && opd.getSavedRailBaseId() == targetPlatformId) {
+				return true;
+			}
+			if (branchPath != null) {
+				final Position op1 = opd.getOrderedPosition1();
+				final Position op2 = opd.getOrderedPosition2();
+				final int hi = Math.min(branchEndIdx, branchPath.size() - 1);
+				for (int j = Math.max(0, branchStartIdx); j <= hi; j++) {
+					final PathData bpd = branchPath.get(j);
+					if (op1.equals(bpd.getOrderedPosition1()) && op2.equals(bpd.getOrderedPosition2())) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	@Unique
+	private boolean emtra$isBranchPhysicallyOccupied(
+			List<PathData> branchPath,
+			int startIdx,
+			int endIdx,
+			long targetPlatformId,
+			@Nullable ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>> vehiclePositions
+	) {
+		final int lo = Math.max(0, startIdx);
+		final int hi = Math.min(endIdx, branchPath.size() - 1);
+		if (vehiclePositions != null) {
+			for (int i = lo; i <= hi; i++) {
+				final PathData pd = branchPath.get(i);
+				for (int p = 0; p < 2; p++) {
+					VehiclePosition vp = Data.tryGet(vehiclePositions.get(p), pd.getOrderedPosition1(), pd.getOrderedPosition2());
+					if (vp == null) {
+						vp = Data.tryGet(vehiclePositions.get(p), pd.getOrderedPosition2(), pd.getOrderedPosition1());
+					}
+					if (vp != null && vp.getClosestOverlap(0, pd.getRailLength(), pd.reversePositions, id) >= 0) {
+						return true;
+					}
+				}
+			}
+		}
+		if (data != null && data.sidings != null) {
+			for (final Siding s : data.sidings) {
+				if ((Object) s instanceof ISidingVehicles) {
+					for (final Vehicle otherVehicle : ((ISidingVehicles) (Object) s).emtra$getVehicles()) {
+						if (emtra$isVehiclePhysicallyOverlapping(otherVehicle, branchPath, lo, hi, targetPlatformId)) {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * True if another vehicle is already physically on {@code platformId} or strictly AHEAD of this vehicle
+	 * heading into {@code platformId}. Never triggers diversion because of a vehicle BEHIND us.
+	 */
+	@Unique
+	private boolean emtra$isCurrentPlatformClaimedAhead(long platformId, double ourDistance) {
 		if (data == null || data.sidings == null) {
 			return false;
 		}
 		for (final Siding s : data.sidings) {
 			if ((Object) s instanceof ISidingVehicles) {
 				for (final Vehicle otherVehicle : ((ISidingVehicles) (Object) s).emtra$getVehicles()) {
-					if (otherVehicle != null && otherVehicle.getId() != this.id && (Object) otherVehicle instanceof IVehicle) {
+					if (otherVehicle != null && otherVehicle.getId() != this.id && otherVehicle.getIsOnRoute()
+							&& (Object) otherVehicle instanceof IVehicle) {
+						if (emtra$isVehiclePhysicallyOverlapping(otherVehicle, null, 0, -1, platformId)) {
+							return true;
+						}
 						final IVehicle duckOther = (IVehicle) (Object) otherVehicle;
 						if (duckOther.emtra$getUpcomingPlatformId() == platformId) {
 							final double otherDist = duckOther.emtra$getDistanceToUpcomingPlatform();
-							if (otherDist <= ourDistance || otherDist <= 300.0) {
+							if (otherDist < ourDistance - 1.0D || (Math.abs(otherDist - ourDistance) <= 1.0D && otherVehicle.getId() < this.id)) {
+								return true;
+							}
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * True if ANY other vehicle is physically on {@code platformId} or already claiming {@code platformId}
+	 * within the station approach window, preventing two vehicles from diverting into the same alternate platform.
+	 */
+	@Unique
+	private boolean emtra$isAlternatePlatformClaimed(long platformId, double ourDistance) {
+		if (data == null || data.sidings == null) {
+			return false;
+		}
+		final double claimWindow = Math.max(ourDistance + 100.0D, 500.0D);
+		for (final Siding s : data.sidings) {
+			if ((Object) s instanceof ISidingVehicles) {
+				for (final Vehicle otherVehicle : ((ISidingVehicles) (Object) s).emtra$getVehicles()) {
+					if (otherVehicle != null && otherVehicle.getId() != this.id && otherVehicle.getIsOnRoute()
+							&& (Object) otherVehicle instanceof IVehicle) {
+						if (emtra$isVehiclePhysicallyOverlapping(otherVehicle, null, 0, -1, platformId)) {
+							return true;
+						}
+						final IVehicle duckOther = (IVehicle) (Object) otherVehicle;
+						if (duckOther.emtra$getUpcomingPlatformId() == platformId) {
+							final double otherDist = duckOther.emtra$getDistanceToUpcomingPlatform();
+							if (otherDist <= claimWindow) {
 								return true;
 							}
 						}
@@ -130,7 +286,40 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 	}
 
 	@Unique
-	private long emtra$lastDiversionTime = 0;
+	private long emtra$lastDiversionSimMillis = Long.MIN_VALUE;
+
+	/**
+	 * Auto-heals any repeating vehicle whose persisted {@code railProgress} exceeded {@code totalDistance}
+	 * (e.g. from older saves after wrap-around path bloat) before MTR indexes {@code immutablePath}.
+	 */
+	@Inject(method = "simulate", at = @At("HEAD"))
+	private void emtra$healOutOfRangeProgress(
+			long millisElapsed,
+			@Nullable ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>> vehiclePositions,
+			@Nullable Long2LongAVLTreeMap vehicleTimesAlongRoute,
+			CallbackInfo ci
+	) {
+		if (isClientside || vehicleExtraData == null || !((Object) vehicleExtraData instanceof IVehicleExtraData)) {
+			return;
+		}
+		if (!((Vehicle) (Object) this).getIsOnRoute()) {
+			return;
+		}
+		final IVehicleExtraData extra = (IVehicleExtraData) (Object) vehicleExtraData;
+		final double repaired = RoutingPathData.wrapCorruptedProgress(
+				vehicleExtraData.immutablePath,
+				railProgress,
+				extra.emtra$getRepeatIndex1(),
+				extra.emtra$getRepeatIndex2(),
+				extra.emtra$getTotalDistance()
+		);
+		if (repaired >= 0.0D) {
+			Main.LOGGER.warn("Auto-healed out-of-range railProgress {} -> {} for vehicle {}", railProgress, repaired, id);
+			railProgress = repaired;
+			setNextStoppingIndex();
+			stoppingCooldown = 0;
+		}
+	}
 
 	@Unique
 	private boolean emtra$isTargetPlatformOccupied(
@@ -168,23 +357,7 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 		}
 
 		final int maxIndex = Math.min(platformEndIndex, vehicleExtraData.immutablePath.size() - 1);
-		for (int i = currentIndex; i <= maxIndex; i++) {
-			final PathData pd = vehicleExtraData.immutablePath.get(i);
-
-			if (vehiclePositions != null) {
-				for (int p = 0; p < 2; p++) {
-					VehiclePosition vp = Data.tryGet(vehiclePositions.get(p), pd.getOrderedPosition1(), pd.getOrderedPosition2());
-					if (vp == null) {
-						vp = Data.tryGet(vehiclePositions.get(p), pd.getOrderedPosition2(), pd.getOrderedPosition1());
-					}
-					if (vp != null && vp.getClosestOverlap(0, pd.getRailLength(), pd.reversePositions, id) >= 0) {
-						return true;
-					}
-				}
-			}
-		}
-
-		return false;
+		return emtra$isBranchPhysicallyOccupied(vehicleExtraData.immutablePath, currentIndex, maxIndex, targetPlatformId, vehiclePositions);
 	}
 
 	@Redirect(method = "simulateMoving", at = @At(value = "INVOKE", target = "Lorg/mtr/core/data/Vehicle;railBlockedDistance(IDDLorg/mtr/libraries/it/unimi/dsi/fastutil/objects/ObjectArrayList;ZZ)D"))
@@ -266,7 +439,8 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			return;
 		}
 
-		if (System.currentTimeMillis() - emtra$lastDiversionTime < 2000L) {
+		final long simNow = data.getCurrentMillis();
+		if (emtra$lastDiversionSimMillis != Long.MIN_VALUE && simNow >= emtra$lastDiversionSimMillis && simNow - emtra$lastDiversionSimMillis < 2000L) {
 			return;
 		}
 
@@ -337,8 +511,8 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			final double divergenceDistance = vehicleExtraData.immutablePath.get(divCurrentIndex).getStartDistance();
 			final double distanceToDivergence = divergenceDistance - railProgress;
 
-			final double maxAllowedProgress = (speed != 0) ? (divergenceDistance + 0.01) : (divergenceDistance + 2.0);
-			if (railProgress > maxAllowedProgress) {
+			// Never divert once the vehicle's front has already entered the switch branch past divergenceDistance.
+			if (railProgress > divergenceDistance + 0.01D) {
 				continue;
 			}
 
@@ -349,30 +523,16 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 
 			final int upcomingPlatformEndIndex = RoutingPathData.findPlatformEnd(vehicleExtraData.immutablePath, upcomingPlatformIndex);
 
-			boolean currentBranchOccupied = false;
-			for (int i = divCurrentIndex; i <= upcomingPlatformEndIndex; i++) {
-				final PathData curPd = vehicleExtraData.immutablePath.get(i);
-				for (int p = 0; p < 2; p++) {
-					VehiclePosition vp = Data.tryGet(vehiclePositions.get(p), curPd.getOrderedPosition1(), curPd.getOrderedPosition2());
-					if (vp == null) {
-						vp = Data.tryGet(vehiclePositions.get(p), curPd.getOrderedPosition2(), curPd.getOrderedPosition1());
-					}
-					if (vp != null && vp.getClosestOverlap(0, curPd.getRailLength(), curPd.reversePositions, id) >= 0) {
-						currentBranchOccupied = true;
-						break;
-					}
-				}
-				if (currentBranchOccupied) {
-					break;
-				}
-			}
+			boolean currentBranchOccupied = emtra$isBranchPhysicallyOccupied(
+					vehicleExtraData.immutablePath, divCurrentIndex, upcomingPlatformEndIndex, upcomingPlatformId, vehiclePositions
+			);
 
-			// If current branch is not physically occupied, check if another vehicle is claiming this platform
-			if (!currentBranchOccupied && emtra$isPlatformClaimedByAnotherVehicle(upcomingPlatformId, distanceToDivergence)) {
+			// If current branch is not physically occupied, check if another vehicle AHEAD of us is claiming this platform
+			if (!currentBranchOccupied && emtra$isCurrentPlatformClaimedAhead(upcomingPlatformId, distanceToDivergence)) {
 				currentBranchOccupied = true;
 			}
 
-			// If current platform track is physically free and not claimed, stay on it!
+			// If current platform track is physically free and not claimed ahead, stay on it!
 			if (!currentBranchOccupied) {
 				continue;
 			}
@@ -390,8 +550,13 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			final int searchAltStart = altPlatformEndIndex + 1;
 
 			final IVehicleExtraData duckExtraData = (IVehicleExtraData) (Object) vehicleExtraData;
+			final long oldRepeat1 = duckExtraData.emtra$getRepeatIndex1();
+			final long oldRepeat2 = duckExtraData.emtra$getRepeatIndex2();
+			final int loopEndLimit = oldRepeat2 > 0
+					? Math.min((int) oldRepeat2, vehicleExtraData.immutablePath.size())
+					: vehicleExtraData.immutablePath.size();
 
-			for (int i = upcomingPlatformEndIndex + 1; i < vehicleExtraData.immutablePath.size(); i++) {
+			for (int i = upcomingPlatformEndIndex + 1; i < loopEndLimit; i++) {
 				final PathData curPd = vehicleExtraData.immutablePath.get(i);
 				for (int j = searchAltStart; j < altPath.alternatePath.size(); j++) {
 					final PathData altPd = altPath.alternatePath.get(j);
@@ -406,8 +571,11 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 				}
 			}
 
-			if (mergeCurrentIndex < 0 && duckExtraData.emtra$getRepeatIndex2() > 0) {
-				for (int i = 0; i <= upcomingPlatformIndex; i++) {
+			if (mergeCurrentIndex < 0 && oldRepeat2 > 0) {
+				// Restrict wrap-around merge strictly inside the repeating loop [oldRepeat1 .. divCurrentIndex - 1]
+				// so mergeCurrentIndex is guaranteed to exist in newPath without duplicating the route!
+				final int wrapStart = Math.max(0, Math.min((int) oldRepeat1, divCurrentIndex));
+				for (int i = wrapStart; i < divCurrentIndex; i++) {
 					final PathData curPd = vehicleExtraData.immutablePath.get(i);
 					for (int j = searchAltStart; j < altPath.alternatePath.size(); j++) {
 						final PathData altPd = altPath.alternatePath.get(j);
@@ -427,7 +595,7 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			if (mergeCurrentIndex < 0) {
 				final boolean hasSubsequentPlatforms = RoutingPathData.hasPlatformAfter(vehicleExtraData.immutablePath, upcomingPlatformEndIndex, data);
 
-				if (!hasSubsequentPlatforms && duckExtraData.emtra$getRepeatIndex2() == 0) {
+				if (!hasSubsequentPlatforms && oldRepeat2 == 0) {
 					// Only a complete return to THIS vehicle's siding may replace the tail.
 					if (altPath.alternatePath.size() > altPlatformEndIndex + 1
 							&& Utilities.getElement(altPath.alternatePath, -1).getSavedRailBaseId() == siding.getId()
@@ -442,106 +610,46 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 				continue;
 			}
 
-			final int checkAltEnd = altPlatformEndIndex;
-			boolean altBlocked = false;
-			for (int j = divAltIndex; j <= checkAltEnd; j++) {
-				final PathData altPd = altPath.alternatePath.get(j);
-				for (int p = 0; p < 2; p++) {
-					VehiclePosition vp = Data.tryGet(vehiclePositions.get(p), altPd.getOrderedPosition1(), altPd.getOrderedPosition2());
-					if (vp == null) {
-						vp = Data.tryGet(vehiclePositions.get(p), altPd.getOrderedPosition2(), altPd.getOrderedPosition1());
-					}
-					if (vp != null && vp.getClosestOverlap(0, altPd.getRailLength(), altPd.reversePositions, id) >= 0) {
-						altBlocked = true;
-						break;
-					}
-				}
-				if (altBlocked) {
-					break;
-				}
-			}
-
-			if (altBlocked) {
+			if (emtra$isBranchPhysicallyOccupied(altPath.alternatePath, divAltIndex, altPlatformEndIndex, altPath.alternatePlatformId, vehiclePositions)) {
 				continue;
 			}
 
-			if (emtra$isPlatformClaimedByAnotherVehicle(altPath.alternatePlatformId, distanceToDivergence)) {
+			if (emtra$isAlternatePlatformClaimed(altPath.alternatePlatformId, distanceToDivergence)) {
 				continue;
 			}
 
-			final ObjectArrayList<PathData> newPath = new ObjectArrayList<>();
-			for (int i = 0; i < divCurrentIndex; i++) {
-				newPath.add(vehicleExtraData.immutablePath.get(i));
+			// Also reject alternate platforms whose Create signal block is occupied or reserved by another vehicle.
+			if (EmtraSignals.isPathRangeBlocked(data, altPath.alternatePath, altPlatformStartIndex, altPlatformEndIndex, id)) {
+				continue;
 			}
 
-			double currentDist = newPath.isEmpty() ? 0 : Utilities.getElement(newPath, -1).getEndDistance();
-			for (int j = divAltIndex; j < mergeAltIndex; j++) {
-				final PathData orig = altPath.alternatePath.get(j);
-				final double start = currentDist;
-				final double end = start + orig.getRailLength();
-				// Preserve this service's dwell times, including Magic's skipped stops.
-				newPath.add(RoutingPathData.copyForService(orig, start, end, vehicleExtraData.immutablePath, data));
-				currentDist = end;
+			final RoutingPathData.SpliceResult spliced = RoutingPathData.spliceAlternatePath(
+					vehicleExtraData.immutablePath,
+					altPath.alternatePath,
+					divCurrentIndex,
+					divAltIndex,
+					altPlatformStartIndex,
+					mergeCurrentIndex,
+					mergeAltIndex,
+					isWrapAroundMerge,
+					oldRepeat1,
+					oldRepeat2,
+					data
+			);
+
+			// Never shrink immutablePath below the caller's live currentIndex (prevents writeVehiclePositions OOB).
+			if (spliced.path.size() <= currentIndex) {
+				continue;
 			}
 
-			final long oldRepeat1 = duckExtraData.emtra$getRepeatIndex1();
-			final long oldRepeat2 = duckExtraData.emtra$getRepeatIndex2();
-			long newRepeatIndex1 = oldRepeat1;
-			long newRepeatIndex2 = 0;
-			double newTotalDistance;
-
-			if (isWrapAroundMerge) {
-				final int loopEnd = oldRepeat2 > 0 ? (int) oldRepeat2 : vehicleExtraData.immutablePath.size();
-				for (int i = mergeCurrentIndex; i < loopEnd; i++) {
-					final PathData orig = vehicleExtraData.immutablePath.get(i);
-					final double start = currentDist;
-					final double end = start + orig.getRailLength();
-					newPath.add(new PathData(orig, start, end));
-					currentDist = end;
-				}
-
-				newRepeatIndex1 = divCurrentIndex;
-				newRepeatIndex2 = newPath.size();
-				newTotalDistance = currentDist;
-
-				if (oldRepeat2 > 0) {
-					newPath.add(new PathData(new PathData(new JsonReader(new JsonObject())), currentDist, Double.MAX_VALUE));
-				}
-			} else {
-				final int delta = (mergeAltIndex - divAltIndex) - (mergeCurrentIndex - divCurrentIndex);
-				for (int i = mergeCurrentIndex; i < vehicleExtraData.immutablePath.size(); i++) {
-					final PathData orig = vehicleExtraData.immutablePath.get(i);
-					final double start = currentDist;
-					final double end = start + orig.getRailLength();
-					newPath.add(new PathData(orig, start, end));
-					currentDist = end;
-				}
-
-				if (oldRepeat1 <= divCurrentIndex) {
-					newRepeatIndex1 = oldRepeat1;
-				} else if (divCurrentIndex < oldRepeat1 && mergeCurrentIndex <= oldRepeat1) {
-					newRepeatIndex1 = oldRepeat1 + delta;
-				} else {
-					newRepeatIndex1 = divCurrentIndex + (altPlatformStartIndex - divAltIndex);
-				}
-
-				if (oldRepeat2 > 0) {
-					newRepeatIndex2 = oldRepeat2 + delta;
-					newTotalDistance = newRepeatIndex2 < newPath.size() ? Utilities.getElement(newPath, (int) newRepeatIndex2).getStartDistance() : Utilities.getElement(newPath, -1).getEndDistance();
-				} else {
-					newRepeatIndex2 = 0;
-					newTotalDistance = Utilities.getElement(newPath, -1).getEndDistance();
-				}
-			}
-
-			PathData.writePathCache(newPath, data, transportMode);
+			PathData.writePathCache(spliced.path, data, transportMode);
 			final var oldPath = vehicleExtraData.immutablePath;
-			duckExtraData.emtra$setPath(newPath, newRepeatIndex1, newRepeatIndex2, newTotalDistance);
+			duckExtraData.emtra$setPath(spliced.path, spliced.repeatIndex1, spliced.repeatIndex2, spliced.totalDistance);
 			MagicMtrCompat.alignTimetable((Vehicle) (Object) this, oldPath, vehicleExtraData.immutablePath, divCurrentIndex);
 			setNextStoppingIndex();
 			stoppingCooldown = 0;
 			EmtraSignals.clearVehicleReservations(data, id);
-			emtra$lastDiversionTime = System.currentTimeMillis();
+			emtra$lastDiversionSimMillis = simNow;
 			Main.LOGGER.info("Vehicle {} diverted to alternate platform {} at stop {}", id, altPath.alternatePlatformId, altPath.stopIndex);
 			break;
 		}

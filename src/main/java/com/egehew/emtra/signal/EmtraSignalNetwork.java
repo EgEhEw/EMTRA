@@ -174,6 +174,43 @@ public final class EmtraSignalNetwork {
 	}
 
 	/**
+	 * True if any {@link SignalGroup} covering {@code path[startIdx..endIdx]} is physically occupied
+	 * or reserved by a vehicle other than {@code vehicleId}.
+	 */
+	public boolean isPathRangeBlocked(List<PathData> path, int startIdx, int endIdx, long vehicleId) {
+		if (boundaries.isEmpty() || path == null || path.isEmpty()) {
+			return false;
+		}
+		final int loIdx = Math.max(0, startIdx);
+		final int hiIdx = Math.min(path.size() - 1, endIdx);
+		for (int i = loIdx; i <= hiIdx; i++) {
+			final PathData pd = path.get(i);
+			final Rail rail = pd == null ? null : pd.getRail();
+			if (rail == null) {
+				continue;
+			}
+			final String hexId = rail.getHexId();
+			final List<SignalBoundary> list = railBoundaries.get(hexId);
+			if (list == null || list.isEmpty()) {
+				final UUID groupId = railSingleGroup.get(hexId);
+				final SignalGroup g = groupId == null ? null : groups.get(groupId);
+				if (g != null && g.isOccupiedUnlessVehicle(vehicleId)) {
+					return true;
+				}
+			} else {
+				// Platform rails often have a signal box right at the entrance; check the main middle span of the rail.
+				final double len = pd.getRailLength();
+				final UUID midGroupId = getGroupAt(hexId, len * 0.5D);
+				final SignalGroup midGroup = midGroupId == null ? null : groups.get(midGroupId);
+				if (midGroup != null && midGroup.isOccupiedUnlessVehicle(vehicleId)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Registers or updates a Signal Box at {@code boxPosLong} targeting {@code (pos1, pos2, distance, forward)}.
 	 * If another boundary already exists within {@link #MERGE_DISTANCE} on the same rail, merges with it
 	 * (enabling dual-sided or multi-box signals at the exact same point, matching Create).
@@ -200,7 +237,22 @@ public final class EmtraSignalNetwork {
 			@Nullable String modelId,
 			boolean forcedRed
 	) {
+		return upsertSignalBox(boxPosLong, rawPos1, rawPos2, distance, forward, type, modelId, "", forcedRed);
+	}
+
+	public SignalBoundary upsertSignalBox(
+			long boxPosLong,
+			Position rawPos1,
+			Position rawPos2,
+			double distance,
+			boolean forward,
+			SignalType type,
+			@Nullable String modelId,
+			@Nullable String aspectConfig,
+			boolean forcedRed
+	) {
 		final String safeModel = SignalModelIds.normalize(modelId);
+		final String safeAspect = SignalAspectConfig.normalize(aspectConfig);
 		// Remove previous binding if this block pos was already registered elsewhere.
 		final UUID existingId = boxPosToBoundary.get(boxPosLong);
 		if (existingId != null) {
@@ -222,8 +274,13 @@ public final class EmtraSignalNetwork {
 						existing.setModelId(forward, safeModel);
 						changed = true;
 					}
+					if (!safeAspect.isEmpty() && !existing.getAspectConfig(forward).equals(safeAspect)) {
+						existing.setAspectConfig(forward, safeAspect);
+						changed = true;
+					}
 					if (changed) {
 						saveDirty = true;
+						lastStateHash = 0;
 					}
 					return existing;
 				}
@@ -251,7 +308,7 @@ public final class EmtraSignalNetwork {
 			target = new SignalBoundary(UUID.randomUUID(), ord1, ord2, distance);
 			boundaries.put(target.id, target);
 		}
-		target.putBox(boxPosLong, forward, type, safeModel, forcedRed);
+		target.putBox(boxPosLong, forward, type, safeModel, safeAspect, forcedRed);
 		boxPosToBoundary.put(boxPosLong, target.id);
 		topologyDirty = true;
 		saveDirty = true;
@@ -295,6 +352,10 @@ public final class EmtraSignalNetwork {
 	}
 
 	public boolean updateSignalBoxSettings(long boxPosLong, SignalType type, @Nullable String modelId) {
+		return updateSignalBoxSettings(boxPosLong, type, modelId, null);
+	}
+
+	public boolean updateSignalBoxSettings(long boxPosLong, SignalType type, @Nullable String modelId, @Nullable String aspectConfig) {
 		final UUID boundaryId = boxPosToBoundary.get(boxPosLong);
 		if (boundaryId == null) {
 			return false;
@@ -318,6 +379,13 @@ public final class EmtraSignalNetwork {
 		if (!boundary.getModelId(side).equals(safeModel)) {
 			boundary.setModelId(side, safeModel);
 			changed = true;
+		}
+		if (aspectConfig != null) {
+			final String safeAspect = SignalAspectConfig.normalize(aspectConfig);
+			if (!boundary.getAspectConfig(side).equals(safeAspect)) {
+				boundary.setAspectConfig(side, safeAspect);
+				changed = true;
+			}
 		}
 		if (changed) {
 			saveDirty = true;
@@ -1530,6 +1598,8 @@ public final class EmtraSignalNetwork {
 			hash = hash * 31 + boundary.getType(false).ordinal();
 			hash = hash * 31 + boundary.getModelId(true).hashCode();
 			hash = hash * 31 + boundary.getModelId(false).hashCode();
+			hash = hash * 31 + boundary.getAspectConfig(true).hashCode();
+			hash = hash * 31 + boundary.getAspectConfig(false).hashCode();
 		}
 		for (final SignalGroup group : groups.values()) {
 			hash = hash * 31 + (group.isAnyOccupied() ? 1 : 0) + (group.isAnyReserved() ? 2 : 0);
@@ -1549,19 +1619,19 @@ public final class EmtraSignalNetwork {
 			for (final long pos : fBoxes) {
 				boxStates.put(pos, new SignalSnapshot.BoxState(
 						boundary.id, boundary.railId, boundary.pos1, boundary.pos2, boundary.position,
-						true, boundary.getType(true), boundary.getState(true), boundary.getModelId(true), dual
+						true, boundary.getType(true), boundary.getState(true), boundary.getModelId(true), boundary.getAspectConfig(true), dual
 				));
 			}
 			for (final long pos : bBoxes) {
 				boxStates.put(pos, new SignalSnapshot.BoxState(
 						boundary.id, boundary.railId, boundary.pos1, boundary.pos2, boundary.position,
-						false, boundary.getType(false), boundary.getState(false), boundary.getModelId(false), dual
+						false, boundary.getType(false), boundary.getState(false), boundary.getModelId(false), boundary.getAspectConfig(false), dual
 				));
 			}
 			boundaryViews.add(new SignalSnapshot.BoundaryView(
 					boundary.id, boundary.railId, boundary.pos1, boundary.pos2, boundary.position,
-					boundary.hasBoxes(true), boundary.getType(true), boundary.getState(true), boundary.getModelId(true), boundary.getGroup(true),
-					boundary.hasBoxes(false), boundary.getType(false), boundary.getState(false), boundary.getModelId(false), boundary.getGroup(false),
+					boundary.hasBoxes(true), boundary.getType(true), boundary.getState(true), boundary.getModelId(true), boundary.getAspectConfig(true), boundary.getGroup(true),
+					boundary.hasBoxes(false), boundary.getType(false), boundary.getState(false), boundary.getModelId(false), boundary.getAspectConfig(false), boundary.getGroup(false),
 					fBoxes, bBoxes
 			));
 		}

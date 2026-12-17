@@ -1,6 +1,7 @@
 package com.egehew.emtra.render.mixin;
 
 import com.egehew.emtra.duck.IMtrSignalLink;
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalState;
 import com.egehew.emtra.signal.mc.BlockSignalBox;
 import com.egehew.emtra.signal.mc.client.EmtraSignalClientCache;
@@ -8,10 +9,16 @@ import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.mapping.holder.BlockEntity;
 import org.mtr.mapping.holder.BlockPos;
 import org.mtr.mapping.holder.BlockState;
+import org.mtr.mapping.holder.Direction;
+import org.mtr.mapping.holder.Identifier;
 import org.mtr.mapping.holder.World;
 import org.mtr.mapping.mapper.GraphicsHolder;
 import org.mtr.mod.block.BlockSignalBase;
+import org.mtr.mod.client.IDrawing;
+import org.mtr.mod.render.MainRenderer;
+import org.mtr.mod.render.QueuedRenderLayer;
 import org.mtr.mod.render.RenderSignalBase;
+import org.mtr.mod.render.RenderSignalSemaphore;
 import org.mtr.mod.render.StoredMatrixTransformations;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -27,6 +34,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(value = RenderSignalBase.class, remap = false)
 public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntityBase> {
+
+	@Unique
+	private static final Identifier EMTRA_WHITE_TEXTURE = new Identifier("mtr", "textures/block/white.png");
 
 	@Shadow
 	protected int aspects;
@@ -70,6 +80,7 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 		final long now = System.currentTimeMillis();
 		int redstoneLevel = 0;
 
+		final boolean isSemaphore = (Object) this instanceof RenderSignalSemaphore;
 		final int sides = entity.isDoubleSided ? 2 : 1;
 		for (int i = 0; i < sides; i++) {
 			final boolean isBackSide = i == 1;
@@ -78,15 +89,24 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 			final StoredMatrixTransformations sideTransform = baseTransform.copy();
 			sideTransform.add(gh -> gh.rotateYDegrees(-newAngle));
 
+			final SignalState signalState;
+			final SignalAspectConfig aspectConfig;
 			final int occupiedAspect;
 			if (linkedBox != IMtrSignalLink.NO_LINK) {
-				final SignalState signalState = emtra$resolveBoxState(world, linkedBox);
+				signalState = emtra$resolveBoxState(world, linkedBox);
+				aspectConfig = emtra$resolveAspectConfig(world, linkedBox);
 				occupiedAspect = signalState.toMtrAspect(now);
 			} else {
+				signalState = SignalState.GREEN;
+				aspectConfig = SignalAspectConfig.DEFAULT;
 				occupiedAspect = 0;
 			}
 
-			this.render(sideTransform, entity, tickDelta, occupiedAspect, isBackSide);
+			if (aspectConfig.customEnabled && !isSemaphore) {
+				emtra$renderCustomLamps(sideTransform, aspectConfig, signalState, this.aspects, now);
+			} else {
+				this.render(sideTransform, entity, tickDelta, occupiedAspect, isBackSide);
+			}
 			if (occupiedAspect > 0 && occupiedAspect < this.aspects) {
 				redstoneLevel = Math.max(redstoneLevel, (4 - occupiedAspect) * 5);
 			}
@@ -133,5 +153,81 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 			return ((BlockSignalBox.BlockEntity) rawBe.data).getSignalState();
 		}
 		return SignalState.INVALID;
+	}
+
+	@Unique
+	private static SignalAspectConfig emtra$resolveAspectConfig(World world, long boxPosLong) {
+		final EmtraSignalClientCache.BoxClientState cached = EmtraSignalClientCache.getBoxState(boxPosLong);
+		if (cached != null && cached.parsedAspectConfig != null) {
+			return cached.parsedAspectConfig;
+		}
+		final BlockEntity rawBe = world.getBlockEntity(BlockPos.fromLong(boxPosLong));
+		if (rawBe != null && rawBe.data instanceof BlockSignalBox.BlockEntity) {
+			return ((BlockSignalBox.BlockEntity) rawBe.data).getParsedAspectConfig();
+		}
+		return SignalAspectConfig.DEFAULT;
+	}
+
+	@Unique
+	private static void emtra$renderCustomLamps(
+			StoredMatrixTransformations sideTransform,
+			SignalAspectConfig config,
+			SignalState signalState,
+			int blockAspects,
+			long nowMillis
+	) {
+		final SignalAspectConfig.LampColor[] slots = config.getSlotsFor(signalState);
+		final int maxSlots = config.posOverride
+				? SignalAspectConfig.MAX_SLOTS
+				: SignalAspectConfig.clampAspects(blockAspects);
+
+		boolean anyLit = false;
+		for (int s = 0; s < maxSlots; s++) {
+			if (slots[s] != null && slots[s].isLitAt(nowMillis)) {
+				anyLit = true;
+				break;
+			}
+		}
+		if (!anyLit) {
+			return;
+		}
+
+		final int mtrAspects = SignalAspectConfig.clampAspects(blockAspects);
+		MainRenderer.scheduleRender(EMTRA_WHITE_TEXTURE, false, QueuedRenderLayer.LIGHT, (gh, offset) -> {
+			sideTransform.transform(gh, offset);
+			final int fullLight = GraphicsHolder.getDefaultLight();
+			if (config.posOverride) {
+				final float sizeBlocks = config.sizePx / 16.0F;
+				final float halfW = sizeBlocks * 0.5F;
+				final float z = SignalAspectConfig.MTR_BASE_Z - (config.zOffsetPx / 16.0F);
+				for (int s = 0; s < maxSlots; s++) {
+					final SignalAspectConfig.LampColor color = slots[s];
+					if (color == null || !color.isLitAt(nowMillis)) {
+						continue;
+					}
+					// Viewed from -Z looking toward +Z: right (+X in UI preview) is local -X.
+					final float cx = -config.slotXPx[s] / 16.0F;
+					final float x1 = cx - halfW;
+					final float x2 = cx + halfW;
+					final float y1 = config.slotYPx[s] / 16.0F;
+					final float y2 = y1 + sizeBlocks;
+					IDrawing.drawTexture(gh, x1, y1, z, x2, y2, z, Direction.UP, color.argb, fullLight);
+				}
+			} else {
+				final float sizeBlocks = SignalAspectConfig.getMtrDefaultSizePx(mtrAspects) / 16.0F;
+				final float halfW = sizeBlocks * 0.5F;
+				final float z = SignalAspectConfig.MTR_BASE_Z;
+				for (int s = 0; s < maxSlots; s++) {
+					final SignalAspectConfig.LampColor color = slots[s];
+					if (color == null || !color.isLitAt(nowMillis)) {
+						continue;
+					}
+					final float y1 = SignalAspectConfig.getMtrDefaultSlotYPx(mtrAspects, s) / 16.0F;
+					final float y2 = y1 + sizeBlocks;
+					IDrawing.drawTexture(gh, -halfW, y1, z, halfW, y2, z, Direction.UP, color.argb, fullLight);
+				}
+			}
+			gh.pop();
+		});
 	}
 }

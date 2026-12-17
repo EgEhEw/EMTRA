@@ -2,6 +2,7 @@ package com.egehew.emtra.signal.mc;
 
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalSnapshot;
@@ -39,6 +40,7 @@ import org.mtr.mapping.mapper.TextHelper;
 import org.mtr.mapping.tool.HolderBase;
 import org.mtr.mod.Init;
 import org.mtr.mod.Items;
+import org.mtr.mod.block.BlockSignalBase;
 import org.mtr.mod.block.IBlock;
 
 import javax.annotation.Nonnull;
@@ -101,18 +103,87 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			return handleBrushToggle(world, pos, player);
 		}
 
+		return openScreenForBox(world, pos, player, 0, false);
+	}
+
+	/**
+	 * Opens the Signal Box config screen (or directly its MTR Lamp Aspect settings screen) for {@code boxPos}.
+	 */
+	public static ActionResult openScreenForBox(
+			World world,
+			BlockPos boxPos,
+			PlayerEntity player,
+			int detectedAspectsHint,
+			boolean openAspectDirectly
+	) {
+		if (world.isClient()) {
+			return ActionResult.SUCCESS;
+		}
+		final org.mtr.mapping.holder.BlockEntity rawBe = world.getBlockEntity(boxPos);
+		if (rawBe == null || !(rawBe.data instanceof BlockEntity)) {
+			return ActionResult.PASS;
+		}
+		final BlockEntity be = (BlockEntity) rawBe.data;
+		final int aspects = (detectedAspectsHint >= 2 && detectedAspectsHint <= 4)
+				? detectedAspectsHint
+				: detectMountedAspects(world, boxPos);
 		EmtraRegistry.REGISTRY.sendPacketToClient(
 				ServerPlayerEntity.cast(player),
 				new PacketOpenSignalBoxScreen(
-						pos,
+						boxPos,
 						be.getSignalType(),
 						be.getTrackModelId(),
+						be.getAspectConfig(),
+						aspects,
+						openAspectDirectly,
 						be.hasTarget(),
 						be.isForward(),
 						be.getSignalState()
 				)
 		);
 		return ActionResult.SUCCESS;
+	}
+
+	/** Detects 2, 3, or 4 aspects from an MTR signal light block class name, or 0 for non-lamp blocks. */
+	public static int detectAspectsOfBlock(@Nullable Object block) {
+		if (block == null) {
+			return 0;
+		}
+		final String name = block.getClass().getSimpleName();
+		if (name.contains("2Aspect")) {
+			return 2;
+		}
+		if (name.contains("3Aspect")) {
+			return 3;
+		}
+		if (name.contains("4Aspect")) {
+			return 4;
+		}
+		return 0;
+	}
+
+	/** Scans directly above a Signal Box (through signal poles/stacked heads) to auto-detect mounted lamp aspects. */
+	public static int detectMountedAspects(World world, BlockPos boxPos) {
+		for (int dy = 1; dy <= 8; dy++) {
+			final BlockPos above = boxPos.up(dy);
+			final Object aboveBlock = world.getBlockState(above).getBlock().data;
+			final int detected = detectAspectsOfBlock(aboveBlock);
+			if (detected >= 2) {
+				return detected;
+			}
+			if (!(aboveBlock instanceof BlockSignalBase) && !isPoleBlock(aboveBlock)) {
+				break;
+			}
+		}
+		return 3;
+	}
+
+	public static boolean isPoleBlock(@Nullable Object block) {
+		if (block == null) {
+			return false;
+		}
+		final String name = block.getClass().getSimpleName();
+		return name.contains("SignalPole") || name.contains("Pole");
 	}
 
 	/** Toggles Entry &lt;-&gt; Chain (Yellow) mode on Shift + Right-click with MTR's Brush. */
@@ -211,6 +282,7 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 		private static final String KEY_TYPE = "emtra_type";
 		private static final String KEY_STATE = "emtra_state";
 		private static final String KEY_MODEL = "emtra_track_model";
+		private static final String KEY_ASPECT_CONFIG = "emtra_aspect_config";
 		private static final String KEY_DUAL = "emtra_dual";
 
 		private boolean hasTarget = false;
@@ -222,6 +294,8 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 		private SignalType signalType = SignalType.ENTRY_SIGNAL;
 		private SignalState signalState = SignalState.INVALID;
 		private String trackModelId = SignalModelIds.NONE_ID;
+		private String aspectConfig = "";
+		private SignalAspectConfig parsedAspectConfig = SignalAspectConfig.DEFAULT;
 		private boolean dual = false;
 		private boolean lastPowered = false;
 		private boolean registeredInSimulator = false;
@@ -268,13 +342,27 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			return trackModelId;
 		}
 
+		public String getAspectConfig() {
+			return aspectConfig;
+		}
+
+		public SignalAspectConfig getParsedAspectConfig() {
+			return parsedAspectConfig;
+		}
+
 		public boolean isDual() {
 			return dual;
 		}
 
 		public void applySettings(World world, SignalType type, @Nullable String modelId) {
+			applySettings(world, type, modelId, this.aspectConfig);
+		}
+
+		public void applySettings(World world, SignalType type, @Nullable String modelId, @Nullable String newAspectConfig) {
 			this.signalType = type == null ? SignalType.ENTRY_SIGNAL : type;
 			this.trackModelId = SignalModelIds.normalize(modelId);
+			this.aspectConfig = SignalAspectConfig.normalize(newAspectConfig);
+			this.parsedAspectConfig = SignalAspectConfig.fromCompactString(this.aspectConfig);
 			this.settingsSyncGraceTicks = 20;
 			if (hasTarget && !world.isClient()) {
 				final String dimension = Init.getWorldId(world);
@@ -285,12 +373,13 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 				final boolean fwd = this.forward;
 				final SignalType safeType = this.signalType;
 				final String safeModel = this.trackModelId;
+				final String safeAspect = this.aspectConfig;
 				final boolean powered = this.lastPowered;
 				EmtraSignals.runOnSimulator(dimension, network -> {
 					if (network.getBoundaryForBox(posLong) == null) {
-						network.upsertSignalBox(posLong, p1, p2, dist, fwd, safeType, safeModel, powered);
+						network.upsertSignalBox(posLong, p1, p2, dist, fwd, safeType, safeModel, safeAspect, powered);
 					} else {
-						network.updateSignalBoxSettings(posLong, safeType, safeModel);
+						network.updateSignalBoxSettings(posLong, safeType, safeModel, safeAspect);
 					}
 				});
 			}
@@ -323,6 +412,7 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			final long posLong = getPos2().asLong();
 			final SignalType targetType = this.signalType;
 			final String safeModel = this.trackModelId;
+			final String safeAspect = this.aspectConfig;
 			final Position p1 = this.pos1;
 			final Position p2 = this.pos2;
 			final double dist = this.distance;
@@ -330,9 +420,9 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			final boolean powered = this.lastPowered;
 			EmtraSignals.runOnSimulator(dimension, network -> {
 				if (network.getBoundaryForBox(posLong) == null) {
-					network.upsertSignalBox(posLong, p1, p2, dist, fwd, targetType, safeModel, powered);
+					network.upsertSignalBox(posLong, p1, p2, dist, fwd, targetType, safeModel, safeAspect, powered);
 				} else {
-					network.updateSignalBoxSettings(posLong, targetType, safeModel);
+					network.updateSignalBoxSettings(posLong, targetType, safeModel, safeAspect);
 				}
 			});
 			syncBlockStateAndClients(world);
@@ -358,8 +448,9 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			final boolean fwd = this.forward;
 			final SignalType type = this.signalType;
 			final String model = this.trackModelId;
+			final String aspect = this.aspectConfig;
 			final boolean powered = this.lastPowered;
-			EmtraSignals.runOnSimulator(dimension, network -> network.upsertSignalBox(posLong, p1, p2, dist, fwd, type, model, powered));
+			EmtraSignals.runOnSimulator(dimension, network -> network.upsertSignalBox(posLong, p1, p2, dist, fwd, type, model, aspect, powered));
 			registeredInSimulator = true;
 		}
 
@@ -429,6 +520,11 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 						trackModelId = live.modelId;
 						changed = true;
 					}
+					if (!live.aspectConfig.equals(aspectConfig)) {
+						aspectConfig = live.aspectConfig;
+						parsedAspectConfig = SignalAspectConfig.fromCompactString(aspectConfig);
+						changed = true;
+					}
 				}
 				if (live.dual != dual) {
 					dual = live.dual;
@@ -479,6 +575,8 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			signalType = SignalType.fromOrdinal(tag.getInt(KEY_TYPE));
 			signalState = tag.contains(KEY_STATE) ? SignalState.fromOrdinal(tag.getInt(KEY_STATE)) : SignalState.INVALID;
 			trackModelId = tag.contains(KEY_MODEL) ? SignalModelIds.normalize(tag.getString(KEY_MODEL)) : SignalModelIds.NONE_ID;
+			aspectConfig = tag.contains(KEY_ASPECT_CONFIG) ? SignalAspectConfig.normalize(tag.getString(KEY_ASPECT_CONFIG)) : "";
+			parsedAspectConfig = SignalAspectConfig.fromCompactString(aspectConfig);
 			dual = tag.getBoolean(KEY_DUAL);
 			registeredInSimulator = false;
 			super.readCompoundTag(tag);
@@ -500,6 +598,7 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			tag.putInt(KEY_TYPE, signalType.ordinal());
 			tag.putInt(KEY_STATE, signalState.ordinal());
 			tag.putString(KEY_MODEL, trackModelId);
+			tag.putString(KEY_ASPECT_CONFIG, aspectConfig);
 			tag.putBoolean(KEY_DUAL, dual);
 			super.writeCompoundTag(tag);
 		}

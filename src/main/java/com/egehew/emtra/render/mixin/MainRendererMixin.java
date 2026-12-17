@@ -4,6 +4,7 @@ import com.egehew.emtra.render.CatenaryCache;
 import com.egehew.emtra.render.RailRenderCache;
 import com.egehew.emtra.render.StationSignRendering;
 import com.egehew.emtra.render.EmtraClientConfig;
+import com.egehew.emtra.signal.EmtraPauseState;
 import org.mtr.mapping.holder.Identifier;
 import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.Vector3d;
@@ -53,13 +54,19 @@ public abstract class MainRendererMixin {
 		return emtra$exactMillis >= 0 ? emtra$exactMillis : gameMillisElapsed;
 	}
 
-	/** Exact milliseconds of this frame, or -1 to keep MTR's own value. */
+	/** Exact milliseconds of this frame, 0 while singleplayer is paused, or -1 to keep MTR's own value. */
 	@Unique
 	private static long emtra$measureFrame() {
+		final boolean paused = EmtraPauseState.pollClientPaused(MinecraftClient.getInstance().isPaused());
+		if (paused || EmtraPauseState.consumeJustResumedClient()) {
+			emtra$lastFrameNanos = System.nanoTime();
+			emtra$carryNanos = 0;
+			return 0L;
+		}
 		final long now = System.nanoTime();
 		final long last = emtra$lastFrameNanos;
 		emtra$lastFrameNanos = now;
-		if (!EmtraClientConfig.EXACT_VEHICLE_TIMING || last == 0 || MinecraftClient.getInstance().isPaused()) {
+		if (!EmtraClientConfig.EXACT_VEHICLE_TIMING || last == 0) {
 			emtra$carryNanos = 0;
 			return -1;
 		}

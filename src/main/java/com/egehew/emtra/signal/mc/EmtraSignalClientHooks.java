@@ -1,5 +1,6 @@
 package com.egehew.emtra.signal.mc;
 
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalBoundary;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalState;
@@ -35,7 +36,8 @@ public final class EmtraSignalClientHooks {
 
 	@FunctionalInterface
 	public interface SignalBoxScreenOpener {
-		void open(BlockPos boxPos, SignalType type, String modelId, boolean hasTarget, boolean forward, SignalState state);
+		void open(BlockPos boxPos, SignalType type, String modelId, String aspectConfig, int detectedAspects,
+				  boolean openAspectDirectly, boolean hasTarget, boolean forward, SignalState state);
 	}
 
 	@FunctionalInterface
@@ -68,12 +70,14 @@ public final class EmtraSignalClientHooks {
 		public final SignalType typeForward;
 		public final SignalState stateForward;
 		public final String modelIdForward;
+		public final String aspectConfigForward;
 		@Nullable
 		public final UUID groupForward;
 		public final boolean hasBackward;
 		public final SignalType typeBackward;
 		public final SignalState stateBackward;
 		public final String modelIdBackward;
+		public final String aspectConfigBackward;
 		@Nullable
 		public final UUID groupBackward;
 		public final long[] forwardBoxPositions;
@@ -81,8 +85,8 @@ public final class EmtraSignalClientHooks {
 
 		public SyncedBoundary(
 				UUID id, String railId, Position pos1, Position pos2, double position,
-				boolean hasForward, SignalType typeForward, SignalState stateForward, @Nullable String modelIdForward, @Nullable UUID groupForward,
-				boolean hasBackward, SignalType typeBackward, SignalState stateBackward, @Nullable String modelIdBackward, @Nullable UUID groupBackward,
+				boolean hasForward, SignalType typeForward, SignalState stateForward, @Nullable String modelIdForward, @Nullable String aspectConfigForward, @Nullable UUID groupForward,
+				boolean hasBackward, SignalType typeBackward, SignalState stateBackward, @Nullable String modelIdBackward, @Nullable String aspectConfigBackward, @Nullable UUID groupBackward,
 				long[] forwardBoxPositions, long[] backwardBoxPositions
 		) {
 			this.id = id;
@@ -94,11 +98,13 @@ public final class EmtraSignalClientHooks {
 			this.typeForward = typeForward;
 			this.stateForward = stateForward;
 			this.modelIdForward = SignalModelIds.normalize(modelIdForward);
+			this.aspectConfigForward = SignalAspectConfig.normalize(aspectConfigForward);
 			this.groupForward = groupForward;
 			this.hasBackward = hasBackward;
 			this.typeBackward = typeBackward;
 			this.stateBackward = stateBackward;
 			this.modelIdBackward = SignalModelIds.normalize(modelIdBackward);
+			this.aspectConfigBackward = SignalAspectConfig.normalize(aspectConfigBackward);
 			this.groupBackward = groupBackward;
 			this.forwardBoxPositions = forwardBoxPositions;
 			this.backwardBoxPositions = backwardBoxPositions;

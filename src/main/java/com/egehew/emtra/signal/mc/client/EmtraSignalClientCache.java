@@ -1,6 +1,7 @@
 package com.egehew.emtra.signal.mc.client;
 
 import com.egehew.emtra.signal.EdgeGroupColor;
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalState;
@@ -55,11 +56,13 @@ public final class EmtraSignalClientCache {
 		for (final SyncedBoundary b : boundaries) {
 			byRail.computeIfAbsent(b.railId, ignored -> new ArrayList<>()).add(b);
 			final boolean dual = b.hasForward && b.hasBackward;
+			final SignalAspectConfig parsedF = SignalAspectConfig.fromCompactString(b.aspectConfigForward);
+			final SignalAspectConfig parsedB = SignalAspectConfig.fromCompactString(b.aspectConfigBackward);
 			for (final long boxPos : b.forwardBoxPositions) {
-				byBox.put(boxPos, new BoxClientState(b.id, b.stateForward, b.typeForward, b.modelIdForward, true, dual, b.railId, b.position));
+				byBox.put(boxPos, new BoxClientState(b.id, b.stateForward, b.typeForward, b.modelIdForward, b.aspectConfigForward, parsedF, true, dual, b.railId, b.position));
 			}
 			for (final long boxPos : b.backwardBoxPositions) {
-				byBox.put(boxPos, new BoxClientState(b.id, b.stateBackward, b.typeBackward, b.modelIdBackward, false, dual, b.railId, b.position));
+				byBox.put(boxPos, new BoxClientState(b.id, b.stateBackward, b.typeBackward, b.modelIdBackward, b.aspectConfigBackward, parsedB, false, dual, b.railId, b.position));
 			}
 		}
 		for (final List<SyncedBoundary> list : byRail.values()) {
@@ -114,6 +117,30 @@ public final class EmtraSignalClientCache {
 		return boxStateByPos.get(boxPosLong);
 	}
 
+	/** Optimistically updates local client cache right after the player saves Signal Box / Aspect settings. */
+	public static void updateLocalBoxSettings(long boxPosLong, SignalType type, @Nullable String modelId, @Nullable String aspectConfig) {
+		final BoxClientState prev = boxStateByPos.get(boxPosLong);
+		if (prev == null) {
+			return;
+		}
+		final String safeAspect = SignalAspectConfig.normalize(aspectConfig);
+		final SignalAspectConfig parsed = SignalAspectConfig.fromCompactString(safeAspect);
+		final Map<Long, BoxClientState> updated = new HashMap<>(boxStateByPos);
+		updated.put(boxPosLong, new BoxClientState(
+				prev.boundaryId,
+				prev.state,
+				type == null ? prev.type : type,
+				modelId,
+				safeAspect,
+				parsed,
+				prev.forward,
+				prev.dual,
+				prev.railId,
+				prev.distance
+		));
+		boxStateByPos = updated;
+	}
+
 	public static int getGroupRgb(SyncedGroup group) {
 		return EdgeGroupColor.fromOrdinal(group.colorOrdinal).rgb;
 	}
@@ -123,16 +150,22 @@ public final class EmtraSignalClientCache {
 		public final SignalState state;
 		public final SignalType type;
 		public final String modelId;
+		public final String aspectConfig;
+		public final SignalAspectConfig parsedAspectConfig;
 		public final boolean forward;
 		public final boolean dual;
 		public final String railId;
 		public final double distance;
 
-		public BoxClientState(UUID boundaryId, SignalState state, SignalType type, @Nullable String modelId, boolean forward, boolean dual, String railId, double distance) {
+		public BoxClientState(UUID boundaryId, SignalState state, SignalType type, @Nullable String modelId,
+							  @Nullable String aspectConfig, SignalAspectConfig parsedAspectConfig,
+							  boolean forward, boolean dual, String railId, double distance) {
 			this.boundaryId = boundaryId;
 			this.state = state;
 			this.type = type;
 			this.modelId = SignalModelIds.normalize(modelId);
+			this.aspectConfig = SignalAspectConfig.normalize(aspectConfig);
+			this.parsedAspectConfig = parsedAspectConfig == null ? SignalAspectConfig.DEFAULT : parsedAspectConfig;
 			this.forward = forward;
 			this.dual = dual;
 			this.railId = railId;

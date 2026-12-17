@@ -1,5 +1,6 @@
 package com.egehew.emtra.signal.mc;
 
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalSnapshot;
 import com.egehew.emtra.signal.SignalState;
@@ -40,18 +41,20 @@ public final class PacketSyncSignals extends PacketHandler {
 			final SignalType typeF = SignalType.fromOrdinal(receiver.readInt());
 			final SignalState stateF = SignalState.fromOrdinal(receiver.readInt());
 			final String modelF = SignalModelIds.normalize(receiver.readString());
+			final String aspectF = SignalAspectConfig.normalize(receiver.readString());
 			final UUID groupF = readNullableUuid(receiver);
 			final boolean hasB = receiver.readBoolean();
 			final SignalType typeB = SignalType.fromOrdinal(receiver.readInt());
 			final SignalState stateB = SignalState.fromOrdinal(receiver.readInt());
 			final String modelB = SignalModelIds.normalize(receiver.readString());
+			final String aspectB = SignalAspectConfig.normalize(receiver.readString());
 			final UUID groupB = readNullableUuid(receiver);
 			final long[] fBoxes = readLongArray(receiver);
 			final long[] bBoxes = readLongArray(receiver);
 			boundaries.add(new EmtraSignalClientHooks.SyncedBoundary(
 					id, railId, p1, p2, pos,
-					hasF, typeF, stateF, modelF, groupF,
-					hasB, typeB, stateB, modelB, groupB,
+					hasF, typeF, stateF, modelF, aspectF, groupF,
+					hasB, typeB, stateB, modelB, aspectB, groupB,
 					fBoxes, bBoxes
 			));
 		}
@@ -82,8 +85,8 @@ public final class PacketSyncSignals extends PacketHandler {
 		for (final SignalSnapshot.BoundaryView view : snapshot.boundaries) {
 			this.boundaries.add(new EmtraSignalClientHooks.SyncedBoundary(
 					view.id, view.railId, view.pos1, view.pos2, view.position,
-					view.hasForward, view.typeForward, view.stateForward, view.modelIdForward, view.groupForward,
-					view.hasBackward, view.typeBackward, view.stateBackward, view.modelIdBackward, view.groupBackward,
+					view.hasForward, view.typeForward, view.stateForward, view.modelIdForward, view.aspectConfigForward, view.groupForward,
+					view.hasBackward, view.typeBackward, view.stateBackward, view.modelIdBackward, view.aspectConfigBackward, view.groupBackward,
 					view.forwardBoxPositions, view.backwardBoxPositions
 			));
 		}
@@ -113,11 +116,13 @@ public final class PacketSyncSignals extends PacketHandler {
 			sender.writeInt(b.typeForward.ordinal());
 			sender.writeInt(b.stateForward.ordinal());
 			sender.writeString(b.modelIdForward);
+			sender.writeString(b.aspectConfigForward);
 			writeNullableUuid(sender, b.groupForward);
 			sender.writeBoolean(b.hasBackward);
 			sender.writeInt(b.typeBackward.ordinal());
 			sender.writeInt(b.stateBackward.ordinal());
 			sender.writeString(b.modelIdBackward);
+			sender.writeString(b.aspectConfigBackward);
 			writeNullableUuid(sender, b.groupBackward);
 			writeLongArray(sender, b.forwardBoxPositions);
 			writeLongArray(sender, b.backwardBoxPositions);

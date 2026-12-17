@@ -6,8 +6,10 @@ import com.egehew.emtra.data.ArrivalRouting;
 import com.egehew.emtra.data.RoutingPathData;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.render.PidsTextPatch;
+import com.egehew.emtra.signal.EmtraPauseState;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalBoundary;
 import com.egehew.emtra.signal.SignalConfig;
 import com.egehew.emtra.signal.SignalGroup;
@@ -48,6 +50,8 @@ public final class RegressionChecks {
         testMixinTargets();
         testPidsTextBatch();
         testCreateSignalling();
+        testSignalAspectConfig();
+        testSingleplayerPauseClock();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -145,6 +149,57 @@ public final class RegressionChecks {
         PathData turnback = RoutingPathData.copyForService(detour.get(1), 10, 20,
                 List.of(path(PRIMARY.getId(), 0, 0, 0)), DATA);
         check(turnback.getDwellTime() == 1, "Turnback dwell is preserved for skipped services");
+
+        // Repeating-route splice regressions:
+        // (a) Non-wrap diversion MUST preserve MTR's Double.MAX_VALUE sentinel so repeating loops never break!
+        List<PathData> loopPath = List.of(
+                path(0, 0, 0, 0),                    // 0: siding -> loop
+                path(NEXT.getId(), 1000, 0, 10),     // 1 (repeatIndex1): stop 0
+                path(0, 0, 0, 20),                   // 2: approach stop 1
+                path(PRIMARY.getId(), 1000, 1, 30),  // 3: stop 1 primary
+                path(0, 0, 1, 40),                   // 4: exit back to loop
+                RoutingPathData.createRepeatingSentinel(50.0) // 5 (repeatIndex2): Double.MAX_VALUE sentinel
+        );
+        List<PathData> altMid = List.of(
+                path(0, 0, 0, 0),                    // 0: divergence
+                path(ALTERNATE.getId(), 1000, 1, 10),// 1: stop 1 alternate
+                path(0, 0, 1, 20)                    // 2: merge rail
+        );
+        RoutingPathData.SpliceResult nonWrap = RoutingPathData.spliceAlternatePath(
+                loopPath, altMid, 3, 1, 1, 4, 2, false, 1, 5, DATA
+        );
+        check(nonWrap.path.size() == 6 && nonWrap.repeatIndex1 == 1 && nonWrap.repeatIndex2 == 5
+                && nonWrap.path.get(5).getEndDistance() == Double.MAX_VALUE && Math.abs(nonWrap.totalDistance - 50.0) < 0.01,
+                "Non-wrap diversion preserves Double.MAX_VALUE repeating sentinel and exact loop bounds");
+
+        // (b) Wrap-around diversion across 10 consecutive laps MUST NOT bloat path length or totalDistance!
+        List<PathData> currentLoop = loopPath;
+        long r1 = 1, r2 = 5;
+        for (int lap = 0; lap < 10; lap++) {
+            List<PathData> altWrap = List.of(
+                    path(0, 0, 0, 0),
+                    path(ALTERNATE.getId(), 1000, 1, 10),
+                    path(0, 0, 1, 20),
+                    path(NEXT.getId(), 1000, 0, 30) // merge target = index 1 (repeatIndex1)
+            );
+            RoutingPathData.SpliceResult wrapped = RoutingPathData.spliceAlternatePath(
+                    currentLoop, altWrap, 3, 1, 1, 1, 3, true, r1, r2, DATA
+            );
+            currentLoop = wrapped.path;
+            r1 = wrapped.repeatIndex1;
+            r2 = wrapped.repeatIndex2;
+            check(currentLoop.size() == 6 && r1 == 1 && r2 == 5
+                    && currentLoop.get(5).getEndDistance() == Double.MAX_VALUE
+                    && Math.abs(wrapped.totalDistance - 50.0) < 0.01,
+                    "Wrap-around diversion stays bounded to 1 lap without duplicating route (lap " + lap + ", size=" + currentLoop.size() + ")");
+        }
+
+        // (c) Auto-heal corrupted out-of-range railProgress from older bloated saves:
+        double healed = RoutingPathData.wrapCorruptedProgress(loopPath, 135.0, 1, 5, 50.0);
+        check(healed >= 10.0 && healed < 50.0 && Math.abs(healed - 15.0) < 0.01,
+                "Corrupted railProgress beyond totalDistance wraps cleanly back into [repeat1Start, totalDistance) (got " + healed + ")");
+        check(RoutingPathData.wrapCorruptedProgress(loopPath, 25.0, 1, 5, 50.0) < 0.0,
+                "Healthy in-range railProgress is left untouched by auto-heal");
     }
 
     private static void testMixinTargets() throws Exception {
@@ -472,6 +527,48 @@ public final class RegressionChecks {
                 "Stopped train with doors still closing (reserveRail=false) checks green without reserving crossing");
         check(oppA.hasBoxes(false) && !oppA.hasBoxes(true),
                 "Opposite-direction one-way boundary retains only its back-facing box");
+
+        // 8. Signal-aware alternate platform check: isPathRangeBlocked detects occupied or reserved platform blocks!
+        net7.beginTickExplicit(d2, List.of(trainOnA), v -> progressInA);
+        check(net7.isPathRangeBlocked(trainOnA.vehicleExtraData.immutablePath, 2, 2, approachingA.getId()),
+                "isPathRangeBlocked detects occupied platform block for another vehicle");
+        check(!net7.isPathRangeBlocked(trainOnA.vehicleExtraData.immutablePath, 2, 2, trainOnA.getId()),
+                "isPathRangeBlocked ignores self occupancy");
+        check(!net7.isPathRangeBlocked(trainOnB.vehicleExtraData.immutablePath, 2, 2, approachingB.getId()),
+                "isPathRangeBlocked reports free alternate platform block as clear");
+    }
+
+    private static void testSingleplayerPauseClock() {
+        EmtraPauseState.reset();
+        check(!EmtraPauseState.isSingleplayerPaused() && EmtraPauseState.getAccumulatedPausedMillis() == 0L,
+                "Pause state starts unpaused with zero accumulated pause time");
+        check(EmtraPauseState.getEffectiveNowMillis(100_000L) == 100_000L,
+                "Effective clock matches wall clock before any pause");
+
+        // Pause (ESC or F3+ESC) for 10 minutes (600,000 ms):
+        check(EmtraPauseState.pollClientPaused(true, 100_000L), "Entering pause activates singleplayerPaused");
+        check(EmtraPauseState.isSingleplayerPaused(), "isSingleplayerPaused is true while paused");
+        check(EmtraPauseState.getEffectiveNowMillis(400_000L) == 100_000L,
+                "Effective Simulator clock stays completely frozen while paused");
+
+        // Unpause at t = 700,000 ms -> 16ms later effective clock only advances by 16ms (ZERO 10-minute catch-up!)
+        check(!EmtraPauseState.pollClientPaused(false, 700_000L), "Resuming clears singleplayerPaused");
+        check(EmtraPauseState.consumeJustResumedClient() && !EmtraPauseState.consumeJustResumedClient(),
+                "Client resume guard fires once to prevent frame delta spike");
+        check(EmtraPauseState.getAccumulatedPausedMillis() == 600_000L
+                && EmtraPauseState.getEffectiveNowMillis(700_016L) == 100_016L,
+                "Resuming after 10-minute pause advances Simulator clock smoothly with zero catch-up burst");
+
+        // Second pause of 5 minutes accumulates cleanly:
+        EmtraPauseState.pollClientPaused(true, 800_000L);
+        EmtraPauseState.pollClientPaused(false, 1_100_000L);
+        check(EmtraPauseState.getAccumulatedPausedMillis() == 900_000L
+                && EmtraPauseState.getEffectiveNowMillis(1_100_050L) == 200_050L,
+                "Multiple pause/resume cycles accumulate cleanly");
+
+        EmtraPauseState.reset();
+        check(!EmtraPauseState.isSingleplayerPaused() && EmtraPauseState.getAccumulatedPausedMillis() == 0L,
+                "Reset clears pause clock state cleanly on world switch / disconnect");
     }
 
     private static final class SignalTestVehicle extends Vehicle {
@@ -584,6 +681,83 @@ public final class RegressionChecks {
         }
         check(disabled == 7, "All seven competing Magic callbacks are disabled (found " + disabled + ")");
         check(redirected == 1, "Magic first-platform selector is replaced exactly once");
+    }
+
+    private static void testSignalAspectConfig() throws Exception {
+        check(SignalAspectConfig.DEFAULT.isDefault() && SignalAspectConfig.DEFAULT.toCompactString().isEmpty(),
+                "Default SignalAspectConfig serializes to empty string");
+        check(SignalAspectConfig.fromCompactString("").isDefault() && SignalAspectConfig.fromCompactString(null).isDefault(),
+                "Empty or null aspect config decodes to default");
+
+        // User scenario: 3-aspect light where RED (occupied) lights BOTH Yellow (middle) and Red (bottom)
+        SignalAspectConfig cfg = SignalAspectConfig.createDefaultsForAspects(3, true);
+        cfg.redSlots[1] = SignalAspectConfig.LampColor.YELLOW;
+        cfg.redSlots[2] = SignalAspectConfig.LampColor.RED;
+        cfg.yellowSlots[1] = SignalAspectConfig.LampColor.YELLOW_BLINK;
+        cfg.posOverride = true;
+        cfg.zOffsetPx = 1.5F;
+        cfg.sizePx = 3.5F;
+        cfg.slotXPx[0] = -2.0F;
+        cfg.slotYPx[0] = 12.0F;
+        cfg.slotXPx[1] = 2.5F;
+        cfg.slotYPx[1] = 6.5F;
+
+        String compact = cfg.toCompactString();
+        check(compact.startsWith("v1|A:3|") && compact.contains("|R:O,Y,R,O|") && compact.contains("|P:1,1.5,3.5,"),
+                "Custom 3-aspect config serializes compactly: " + compact);
+
+        SignalAspectConfig decoded = SignalAspectConfig.fromCompactString(compact);
+        check(decoded.customEnabled && decoded.layoutAspects == 3 && decoded.posOverride,
+                "Decoded aspect config preserves custom flag, aspect layout, and position override");
+        check(decoded.getSlotsFor(SignalState.RED)[1] == SignalAspectConfig.LampColor.YELLOW
+                && decoded.getSlotsFor(SignalState.RED)[2] == SignalAspectConfig.LampColor.RED
+                && decoded.getSlotsFor(SignalState.RED)[0] == SignalAspectConfig.LampColor.OFF,
+                "RED state illuminates both middle YELLOW and bottom RED lamps simultaneously");
+        check(decoded.getSlotsFor(SignalState.YELLOW)[1] == SignalAspectConfig.LampColor.YELLOW_BLINK,
+                "YELLOW state preserves blinking yellow lamp");
+        check(Math.abs(decoded.zOffsetPx - 1.5F) < 1e-4F && Math.abs(decoded.sizePx - 3.5F) < 1e-4F
+                && Math.abs(decoded.slotXPx[0] + 2.0F) < 1e-4F && Math.abs(decoded.slotXPx[1] - 2.5F) < 1e-4F
+                && Math.abs(decoded.slotYPx[0] - 12.0F) < 1e-4F,
+                "Position override X/Y/Z/Size coordinates round-trip accurately");
+        check(decoded.toCompactString().equals(compact),
+                "Re-serialized aspect config is canonically identical");
+
+        // Blinking cadence
+        check(SignalAspectConfig.LampColor.RED_BLINK.isLitAt(0L)
+                && !SignalAspectConfig.LampColor.RED_BLINK.isLitAt(500L)
+                && SignalAspectConfig.LampColor.RED_BLINK.isLitAt(1000L)
+                && !SignalAspectConfig.LampColor.OFF.isLitAt(0L),
+                "Blinking lamps alternate cleanly every 500ms while OFF stays unlit");
+
+        // Persistence & snapshot sync through EmtraSignalNetwork
+        Data d = new Data() {};
+        Position p0 = new Position(0, 64, 0), p30 = new Position(30, 64, 0);
+        d.rails.add(straightRail(p0, p30));
+        d.sync();
+        Path tmpSave = Files.createTempFile("emtra-aspect-test-", ".json");
+        try {
+            EmtraSignalNetwork net = new EmtraSignalNetwork(tmpSave);
+            net.upsertSignalBox(9001L, p0, p30, 10.0, true, SignalType.ENTRY_SIGNAL, "", "", false);
+            net.updateSignalBoxSettings(9001L, SignalType.ENTRY_SIGNAL, "", compact);
+            net.beginTick(d);
+            net.endTick(d);
+            check(compact.equals(net.getSnapshot().getBoxState(9001L).aspectConfig),
+                    "SignalSnapshot BoxState publishes custom aspectConfig to clients");
+            net.saveIfDirty(true);
+
+            EmtraSignalNetwork reloaded = new EmtraSignalNetwork(tmpSave);
+            reloaded.load();
+            SignalBoundary b = reloaded.getBoundaryForBox(9001L);
+            check(b != null && compact.equals(b.getAspectConfig(true)) && b.getAspectConfig(false).isEmpty(),
+                    "Custom aspectConfig persists and reloads cleanly in emtra_signals.json");
+
+            // Explicit empty string resets back to default
+            reloaded.updateSignalBoxSettings(9001L, SignalType.ENTRY_SIGNAL, "", "");
+            check(reloaded.getBoundaryForBox(9001L).getAspectConfig(true).isEmpty(),
+                    "Empty aspectConfig resets boundary back to vanilla MTR default");
+        } finally {
+            Files.deleteIfExists(tmpSave);
+        }
     }
 
     private static void check(boolean ok, String description) {

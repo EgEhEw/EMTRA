@@ -1,6 +1,8 @@
 package com.egehew.emtra.signal.mc.client;
 
 import com.egehew.emtra.EmtraMod;
+import com.egehew.emtra.signal.EmtraPauseState;
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalType;
 import com.egehew.emtra.signal.mc.EmtraRegistry;
@@ -31,9 +33,17 @@ public final class EmtraSignalClient {
 
 		EmtraSignalClientHooks.trackSelectTrigger = EmtraSignalTargetingClient::trySendSelection;
 		EmtraSignalClientHooks.syncHandler = EmtraSignalClientCache::applySync;
-		EmtraSignalClientHooks.signalBoxScreenOpener = (boxPos, type, model, hasTarget, forward, state) -> {
+		EmtraSignalClientHooks.signalBoxScreenOpener = (boxPos, type, model, aspectConfig, detectedAspects, openAspectDirectly, hasTarget, forward, state) -> {
 			final MinecraftClient client = MinecraftClient.getInstance();
-			client.openScreen(new Screen(new EmtraSignalBoxScreen(boxPos, type, model, hasTarget, forward, state)));
+			if (openAspectDirectly) {
+				client.openScreen(new Screen(new EmtraSignalAspectScreen(
+						null, boxPos, type, model, aspectConfig, detectedAspects, null
+				)));
+			} else {
+				client.openScreen(new Screen(new EmtraSignalBoxScreen(
+						boxPos, type, model, aspectConfig, detectedAspects, hasTarget, forward, state
+				)));
+			}
 		};
 		EmtraSignalClientHooks.conflictPromptOpener = (mtrRails, emtraBoundaries) -> {
 			final MinecraftClient client = MinecraftClient.getInstance();
@@ -44,8 +54,14 @@ public final class EmtraSignalClient {
 
 		REGISTRY_CLIENT.setupPackets(new Identifier(EmtraMod.MOD_ID, "packet"));
 		REGISTRY_CLIENT.registerBlockEntityRenderer(EmtraRegistry.SIGNAL_BOX_ENTITY, RenderSignalBox::new);
-		REGISTRY_CLIENT.eventRegistryClient.registerEndClientTick(EmtraSignalTargetingClient::tick);
-		REGISTRY_CLIENT.eventRegistryClient.registerClientDisconnect(EmtraSignalClientCache::clear);
+		REGISTRY_CLIENT.eventRegistryClient.registerEndClientTick(() -> {
+			EmtraPauseState.pollClientPaused(MinecraftClient.getInstance().isPaused());
+			EmtraSignalTargetingClient.tick();
+		});
+		REGISTRY_CLIENT.eventRegistryClient.registerClientDisconnect(() -> {
+			EmtraPauseState.reset();
+			EmtraSignalClientCache.clear();
+		});
 		REGISTRY_CLIENT.init();
 	}
 
@@ -56,9 +72,12 @@ public final class EmtraSignalClient {
 		}
 	}
 
-	public static void sendSignalBoxUpdate(BlockPos boxPos, SignalType type, String modelId) {
+	public static void sendSignalBoxUpdate(BlockPos boxPos, SignalType type, String modelId, String aspectConfig) {
+		final String safeModel = SignalModelIds.normalize(modelId);
+		final String safeAspect = SignalAspectConfig.normalize(aspectConfig);
+		EmtraSignalClientCache.updateLocalBoxSettings(boxPos.asLong(), type, safeModel, safeAspect);
 		if (MinecraftClient.getInstance().getWorldMapped() != null) {
-			REGISTRY_CLIENT.sendPacketToServer(new PacketUpdateSignalBox(boxPos, type, SignalModelIds.normalize(modelId)));
+			REGISTRY_CLIENT.sendPacketToServer(new PacketUpdateSignalBox(boxPos, type, safeModel, safeAspect));
 		}
 	}
 

@@ -2,6 +2,7 @@ package com.egehew.emtra.signal;
 
 import com.egehew.emtra.EmtraMod;
 import org.mtr.core.data.Data;
+import org.mtr.core.data.PathData;
 import org.mtr.core.data.Rail;
 import org.mtr.core.simulation.Simulator;
 
@@ -12,6 +13,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,6 +61,7 @@ public final class EmtraSignals {
 		final Path normalizedRoot = rootPath.toAbsolutePath().normalize();
 		final Path prevRoot = worldRootPath;
 		if (prevRoot == null || !prevRoot.equals(normalizedRoot)) {
+			EmtraPauseState.reset();
 			worldRootPath = normalizedRoot;
 			MTR_SIGNALED_RAILS_BY_DIM.clear();
 			worldSignalMode = loadWorldMode(normalizedRoot.resolve(WORLD_MODE_FILE));
@@ -79,6 +82,7 @@ public final class EmtraSignals {
 			network.saveIfDirty(true);
 		}
 		if (SIMULATORS_BY_DIMENSION.isEmpty()) {
+			EmtraPauseState.reset();
 			worldRootPath = null;
 			worldSignalMode = WorldSignalMode.UNDECIDED;
 			MTR_SIGNALED_RAILS_BY_DIM.clear();
@@ -86,6 +90,7 @@ public final class EmtraSignals {
 	}
 
 	public static void resetWorldState() {
+		EmtraPauseState.reset();
 		for (final EmtraSignalNetwork network : NETWORKS_BY_DATA.values()) {
 			network.saveIfDirty(true);
 		}
@@ -285,6 +290,21 @@ public final class EmtraSignals {
 		if (network != null) {
 			network.clearVehicleReservations(vehicleId);
 		}
+	}
+
+	/**
+	 * True when Create-style signalling is active and any signal block covering {@code path[startIdx..endIdx]}
+	 * is currently physically occupied or reserved by another vehicle.
+	 */
+	public static boolean isPathRangeBlocked(Data data, List<PathData> path, int startIdx, int endIdx, long vehicleId) {
+		if (!SignalConfig.isCreateSignalsEnabled()) {
+			return false;
+		}
+		final EmtraSignalNetwork network = NETWORKS_BY_DATA.get(data);
+		if (network == null || !network.hasAnySignals()) {
+			return false;
+		}
+		return network.isPathRangeBlocked(path, startIdx, endIdx, vehicleId);
 	}
 
 	public static void onModeChanged(boolean enabled) {

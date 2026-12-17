@@ -60,10 +60,12 @@ public final class SignalSnapshot {
 		public final SignalType type;
 		public final SignalState state;
 		public final String modelId;
+		public final String aspectConfig;
 		public final boolean dual;
 
 		public BoxState(UUID boundaryId, String railId, Position pos1, Position pos2, double distance,
-						boolean forward, SignalType type, SignalState state, @Nullable String modelId, boolean dual) {
+						boolean forward, SignalType type, SignalState state, @Nullable String modelId,
+						@Nullable String aspectConfig, boolean dual) {
 			this.boundaryId = boundaryId;
 			this.railId = railId;
 			this.pos1 = pos1;
@@ -73,6 +75,7 @@ public final class SignalSnapshot {
 			this.type = type;
 			this.state = state;
 			this.modelId = SignalModelIds.normalize(modelId);
+			this.aspectConfig = SignalAspectConfig.normalize(aspectConfig);
 			this.dual = dual;
 		}
 	}
@@ -87,12 +90,14 @@ public final class SignalSnapshot {
 		public final SignalType typeForward;
 		public final SignalState stateForward;
 		public final String modelIdForward;
+		public final String aspectConfigForward;
 		@Nullable
 		public final UUID groupForward;
 		public final boolean hasBackward;
 		public final SignalType typeBackward;
 		public final SignalState stateBackward;
 		public final String modelIdBackward;
+		public final String aspectConfigBackward;
 		@Nullable
 		public final UUID groupBackward;
 		public final long[] forwardBoxPositions;
@@ -100,8 +105,8 @@ public final class SignalSnapshot {
 
 		public BoundaryView(
 				UUID id, String railId, Position pos1, Position pos2, double position,
-				boolean hasForward, SignalType typeForward, SignalState stateForward, @Nullable String modelIdForward, @Nullable UUID groupForward,
-				boolean hasBackward, SignalType typeBackward, SignalState stateBackward, @Nullable String modelIdBackward, @Nullable UUID groupBackward,
+				boolean hasForward, SignalType typeForward, SignalState stateForward, @Nullable String modelIdForward, @Nullable String aspectConfigForward, @Nullable UUID groupForward,
+				boolean hasBackward, SignalType typeBackward, SignalState stateBackward, @Nullable String modelIdBackward, @Nullable String aspectConfigBackward, @Nullable UUID groupBackward,
 				long[] forwardBoxPositions, long[] backwardBoxPositions
 		) {
 			this.id = id;
@@ -113,11 +118,13 @@ public final class SignalSnapshot {
 			this.typeForward = typeForward;
 			this.stateForward = stateForward;
 			this.modelIdForward = SignalModelIds.normalize(modelIdForward);
+			this.aspectConfigForward = SignalAspectConfig.normalize(aspectConfigForward);
 			this.groupForward = groupForward;
 			this.hasBackward = hasBackward;
 			this.typeBackward = typeBackward;
 			this.stateBackward = stateBackward;
 			this.modelIdBackward = SignalModelIds.normalize(modelIdBackward);
+			this.aspectConfigBackward = SignalAspectConfig.normalize(aspectConfigBackward);
 			this.groupBackward = groupBackward;
 			this.forwardBoxPositions = forwardBoxPositions;
 			this.backwardBoxPositions = backwardBoxPositions;

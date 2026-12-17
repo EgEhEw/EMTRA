@@ -1,13 +1,16 @@
 package com.egehew.emtra.signal.mc.client;
 
+import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalState;
 import com.egehew.emtra.signal.SignalType;
 import com.egehew.emtra.signal.mc.client.EmtraSignalModelRegistry.CustomSignalModel;
 import org.mtr.mapping.holder.BlockPos;
 import org.mtr.mapping.holder.ClickableWidget;
+import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.MutableText;
 import org.mtr.mapping.holder.OrderedText;
+import org.mtr.mapping.holder.Screen;
 import org.mtr.mapping.holder.Text;
 import org.mtr.mapping.mapper.ButtonWidgetExtension;
 import org.mtr.mapping.mapper.GraphicsHolder;
@@ -36,12 +39,14 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 	private static final int PANEL_GAP = 14;
 
 	private final BlockPos boxPos;
+	private final int detectedAspects;
 	private final boolean hasTarget;
 	private final boolean forward;
 	private final SignalState initialState;
 
 	private SignalType selectedType;
 	private String selectedModelId;
+	private String selectedAspectConfig;
 	private String searchQuery = "";
 	private final List<ListEntry> allEntries = new ArrayList<>();
 	private final List<ListEntry> filteredEntries = new ArrayList<>();
@@ -52,6 +57,7 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 	private int infoX, infoY, infoHeight;
 
 	private final TextFieldWidgetExtension searchField;
+	private final ButtonWidgetExtension buttonAspectConfig;
 	private final ButtonWidgetExtension buttonSignalMode;
 	private final ButtonWidgetExtension buttonClearModel;
 	private final ButtonWidgetExtension buttonDone;
@@ -60,14 +66,18 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 			BlockPos boxPos,
 			SignalType initialType,
 			@Nullable String initialModelId,
+			@Nullable String initialAspectConfig,
+			int detectedAspects,
 			boolean hasTarget,
 			boolean forward,
 			SignalState initialState
 	) {
 		super();
 		this.boxPos = boxPos;
+		this.detectedAspects = SignalAspectConfig.clampAspects(detectedAspects);
 		this.selectedType = initialType == null ? SignalType.ENTRY_SIGNAL : initialType;
 		this.selectedModelId = SignalModelIds.normalize(initialModelId);
+		this.selectedAspectConfig = SignalAspectConfig.normalize(initialAspectConfig);
 		this.hasTarget = hasTarget;
 		this.forward = forward;
 		this.initialState = initialState == null ? SignalState.INVALID : initialState;
@@ -79,6 +89,21 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 		this.searchField.setChangedListener2(value -> {
 			searchQuery = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
 			rebuildFilteredList();
+		});
+
+		this.buttonAspectConfig = new ButtonWidgetExtension(0, 0, INFO_WIDTH - 16, 20, TextHelper.literal(""), button -> {
+			MinecraftClient.getInstance().openScreen(new Screen(new EmtraSignalAspectScreen(
+					this,
+					boxPos,
+					selectedType,
+					selectedModelId,
+					selectedAspectConfig,
+					this.detectedAspects,
+					updatedConfig -> {
+						selectedAspectConfig = SignalAspectConfig.normalize(updatedConfig);
+						refreshButtons();
+					}
+			)));
 		});
 
 		this.buttonSignalMode = new ButtonWidgetExtension(0, 0, INFO_WIDTH - 16, 20, TextHelper.literal(""), button -> {
@@ -143,7 +168,7 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 	}
 
 	private void pushChangesToServer() {
-		EmtraSignalClient.sendSignalBoxUpdate(boxPos, selectedType, selectedModelId);
+		EmtraSignalClient.sendSignalBoxUpdate(boxPos, selectedType, selectedModelId, selectedAspectConfig);
 	}
 
 	private void rebuildFilteredList() {
@@ -175,6 +200,11 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 	}
 
 	private void refreshButtons() {
+		final String aspectKey = selectedAspectConfig.isEmpty()
+				? "gui.emtra.signal_box.mtr_lights_default"
+				: "gui.emtra.signal_box.mtr_lights_custom";
+		buttonAspectConfig.setMessage2(Text.cast(TextHelper.translatable(aspectKey)));
+
 		final String modeKey = selectedType == SignalType.CROSS_SIGNAL
 				? "gui.emtra.signal_box.mode_chain"
 				: "gui.emtra.signal_box.mode_entry";
@@ -198,15 +228,18 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 
 		infoX = startX + LIST_WIDTH + PANEL_GAP;
 		infoY = 30;
-		infoHeight = Math.max(106, height - 70);
+		infoHeight = Math.max(132, height - 70);
 
 		IDrawing.setPositionAndWidth(searchField, listX, 30, LIST_WIDTH);
 		addChild(new ClickableWidget(searchField));
 
-		IDrawing.setPositionAndWidth(buttonSignalMode, infoX + 8, infoY + infoHeight - 54, INFO_WIDTH - 16);
+		IDrawing.setPositionAndWidth(buttonAspectConfig, infoX + 8, infoY + infoHeight - 74, INFO_WIDTH - 16);
+		addChild(new ClickableWidget(buttonAspectConfig));
+
+		IDrawing.setPositionAndWidth(buttonSignalMode, infoX + 8, infoY + infoHeight - 50, INFO_WIDTH - 16);
 		addChild(new ClickableWidget(buttonSignalMode));
 
-		IDrawing.setPositionAndWidth(buttonClearModel, infoX + 8, infoY + infoHeight - 28, INFO_WIDTH - 16);
+		IDrawing.setPositionAndWidth(buttonClearModel, infoX + 8, infoY + infoHeight - 26, INFO_WIDTH - 16);
 		addChild(new ClickableWidget(buttonClearModel));
 
 		IDrawing.setPositionAndWidth(buttonDone, width / 2 - 70, height - 28, 140);
@@ -330,7 +363,7 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 		}
 		y += 4;
 
-		final int descLimitY = infoY + infoHeight - 92;
+		final int descLimitY = infoY + infoHeight - 110;
 		final List<OrderedText> descLines = GraphicsHolder.wrapLines(TextHelper.literal(selectedEntry.description), maxW);
 		for (final OrderedText line : descLines) {
 			if (y + 10 > descLimitY) {
@@ -357,7 +390,7 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 
 		final EmtraSignalClientCache.BoxClientState live = EmtraSignalClientCache.getBoxState(boxPos.asLong());
 		final SignalState stateNow = live != null ? live.state : initialState;
-		final int statusY = infoY + infoHeight - 84;
+		final int statusY = infoY + infoHeight - 102;
 		final MutableText dirText = TextHelper.translatable(
 				hasTarget
 						? (forward ? "gui.emtra.signal_box.dir_forward" : "gui.emtra.signal_box.dir_backward")
