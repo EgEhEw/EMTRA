@@ -511,8 +511,8 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			final double divergenceDistance = vehicleExtraData.immutablePath.get(divCurrentIndex).getStartDistance();
 			final double distanceToDivergence = divergenceDistance - railProgress;
 
-			// Never divert once the vehicle's front has already entered the switch branch past divergenceDistance.
-			if (railProgress > divergenceDistance + 0.01D) {
+			// Never divert once the vehicle's front has reached or passed the switch divergence point.
+			if (railProgress >= divergenceDistance - 0.1D) {
 				continue;
 			}
 
@@ -610,6 +610,13 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 				continue;
 			}
 
+			// For a wrap-around merge on a repeating route, require a scheduled dwell stop in [mergeCurrentIndex..divCurrentIndex-1]
+			// so the loop never closes at a mid-track switch (which would cause a phantom stop and sideways car teleport).
+			final double vehicleLength = vehicleExtraData.getTotalVehicleLength();
+			if (isWrapAroundMerge && RoutingPathData.findWrapCloseIndex(vehicleExtraData.immutablePath, mergeCurrentIndex, divCurrentIndex, vehicleLength) < 0) {
+				continue;
+			}
+
 			if (emtra$isBranchPhysicallyOccupied(altPath.alternatePath, divAltIndex, altPlatformEndIndex, altPath.alternatePlatformId, vehiclePositions)) {
 				continue;
 			}
@@ -634,6 +641,7 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 					isWrapAroundMerge,
 					oldRepeat1,
 					oldRepeat2,
+					vehicleLength,
 					data
 			);
 

@@ -115,7 +115,7 @@
   "command.emtra.signals.status_off": "EMTRA Sinyaller: KAPALI / MTR modu (%s kayıtlı sınır, %s blok, %s rezervasyon)",
   "options.emtra.section_sound": "Ses",
   "options.emtra.sound_debug": "Ses hata ayıklama kaydı (logs/emtra-sound.log)",
-  "options.emtra.train_muffle": "Trendeyken sesleri boğuklaştır (deneysel)",
+  "options.emtra.train_muffle": "Trendeyken sesleri boğuklaştır",
   "options.emtra.train_muffle_volume": "Trendeyken ses seviyesi",
   "options.emtra.train_muffle_treble": "Trendeyken tiz seviyesi",
   "options.emtra.train_muffle_door_open": "Açık kapının azalttığı boğukluk",
@@ -130,5 +130,18 @@
   "options.emtra.sway_brake_pitch": "Fren eğimi",
   "options.emtra.mtr_sway_locked": "Araç salınımı (Advanced SWAY)",
   "options.emtra.render_stats": "Çizim istatistiklerini logla",
-  "options.emtra.train_muffle_door_fade": "Kapı açılma/kapanma geçiş süresi"
+  "options.emtra.train_muffle_door_fade": "Kapı açılma/kapanma geçiş süresi",
+  "gui.emtra.siding_muffler.button": "Gelişmiş Muffler",
+  "gui.emtra.siding_muffler.edit": "Düzenle",
+  "gui.emtra.siding_muffler.title": "Gelişmiş Muffler Ayarları",
+  "gui.emtra.siding_muffler.subtitle": "Siding: %s",
+  "gui.emtra.siding_muffler.subtitle_vehicle": "Siding: %s - %s",
+  "gui.emtra.siding_muffler.section_values": "Filtre Değerleri",
+  "gui.emtra.siding_muffler.section_vehicle_sounds": "Seçili Araç Ses Dosyaları",
+  "gui.emtra.siding_muffler.no_vehicle_sounds": "Ses dosyalarını görmek için önce bu siding'de bir araç seçin.",
+  "gui.emtra.siding_muffler.section_external": "Dış ve Diğer Sesler",
+  "gui.emtra.siding_muffler.cat_other_trains": "Diğer trenler",
+  "gui.emtra.siding_muffler.cat_world": "Dünya ve ortam sesleri",
+  "gui.emtra.siding_muffler.unlisted_sounds": "Listelenmeyen diğer araç sesleri",
+  "gui.emtra.siding_muffler.reset": "Varsayılana Sıfırla"
 }

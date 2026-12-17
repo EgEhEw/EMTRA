@@ -57,7 +57,7 @@ public final class EmtraClientConfig {
 	public static final boolean LIMIT_VEHICLE_SOUND_RANGE = true;
 	/** Occlude MTR vehicle sounds by the blocks between them and the listener (trains in tunnels). */
 	public static final boolean MTR_SOUND_OCCLUSION = true;
-	/** Muffle sounds while riding a train (experimental, off by default). */
+	/** Muffle sounds while riding a train (enabled by default). */
 	public static volatile boolean TRAIN_MUFFLE;
 	/** Volume of outside sounds at full muffle, in percent. */
 	public static volatile int TRAIN_MUFFLE_VOLUME;
@@ -93,7 +93,7 @@ public final class EmtraClientConfig {
 		defaults.setProperty("soundDebug", "false");
 		defaults.setProperty("swayDebug", "false");
 		defaults.setProperty("subdivideModels", "true");
-		defaults.setProperty("trainMuffle", "false");
+		defaults.setProperty("trainMuffle", "true");
 		defaults.setProperty("trainMuffleVolume", "55");
 		defaults.setProperty("trainMuffleTreble", "10");
 		defaults.setProperty("trainMuffleDoorOpen", "75");
@@ -129,7 +129,7 @@ public final class EmtraClientConfig {
 		SOUND_DEBUG = bool(properties, "soundDebug", false);
 		SWAY_DEBUG = bool(properties, "swayDebug", false);
 		SUBDIVIDE_MODELS = bool(properties, "subdivideModels", true);
-		TRAIN_MUFFLE = bool(properties, "trainMuffle", false);
+		TRAIN_MUFFLE = bool(properties, "trainMuffle", true);
 		TRAIN_MUFFLE_VOLUME = integer(properties, "trainMuffleVolume", 55, 0, 100);
 		TRAIN_MUFFLE_TREBLE = integer(properties, "trainMuffleTreble", 10, 0, 100);
 		TRAIN_MUFFLE_DOOR_OPEN = integer(properties, "trainMuffleDoorOpen", 75, 0, 100);

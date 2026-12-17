@@ -54,6 +54,7 @@
     "VehicleGangwayFloorMixin",
     "MtrOscillationMixin",
     "MtrSwayConfigScreenMixin",
+    "SidingMufflerScreenMixin",
     "BogieAttachmentPropertiesMixin",
     "BogieAttachmentResourceMixin",
     "BogieArticulationSplitMixin",

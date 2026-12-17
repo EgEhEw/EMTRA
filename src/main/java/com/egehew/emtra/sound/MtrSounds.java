@@ -1,5 +1,6 @@
 package com.egehew.emtra.sound;
 
+import com.egehew.emtra.data.SidingMufflerConfig;
 import org.mtr.mapping.holder.BlockPos;
 import org.mtr.mapping.holder.ClientWorld;
 import org.mtr.mapping.holder.LightType;
@@ -14,9 +15,12 @@ import org.mtr.mapping.mapper.MovingSoundInstanceExtension;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -35,18 +39,26 @@ public final class MtrSounds {
 	private static final Map<Object, Long> OWNERS = new WeakHashMap<>();
 	private static final Map<Object, Boolean> PLAYED_THIS_FLUSH = new IdentityHashMap<>();
 	private static final Map<Object, float[]> SMOOTHED = new WeakHashMap<>();
-	/** BVE metadata identifies motor and run loops even when a pack uses custom sound IDs. */
-	private static final Set<Object> MOTOR_AND_RUN = Collections.newSetFromMap(new WeakHashMap<>());
-	private static final Map<Object, Boolean> FULL_MUFFLE_BY_ID = new WeakHashMap<>();
+	/** BVE metadata identifies motor, running and brake/compressor loops even when a pack uses custom sound IDs. */
+	private static final Map<Object, Byte> BVE_CATEGORY = new WeakHashMap<>();
+	private static final Map<Object, Byte> CATEGORY_BY_ID = new WeakHashMap<>();
+	private static final Map<Object, String> SOUND_ID_CACHE = new WeakHashMap<>();
+	/** Runtime-observed sound IDs per siding so custom JCM/FangSu script sounds appear in Advanced Muffler too. */
+	private static final Map<Long, Set<String>> OBSERVED_BY_SIDING = new ConcurrentHashMap<>();
+	private static final int MAX_OBSERVED_PER_SIDING = 64;
 	/**
 	 * Last distinct positions of each sound (x, y, z triples, newest first). Minecraft copies an instance's position to
 	 * its OpenAL source once per tick while MTR moves it every frame, so a moving train's source sits at one of these.
 	 */
 	private static final Map<Object, float[]> HISTORY = new WeakHashMap<>();
 	private static final int HISTORY_LENGTH = 8;
-	/** Examples include pack_motor2, pack/run_fast and pack_airzero. */
-	private static final Pattern FULL_MUFFLE_ID = Pattern.compile("(^|[_/.-])(?:(?:motor|run)[^/]*|airhigh|airzero)$", Pattern.CASE_INSENSITIVE);
-	private static java.lang.reflect.Field holderField, motorField, runField;
+	private static final Pattern DOOR_ID = Pattern.compile("(^|[_/.-])doors?(?:[_/.-]|$|\\d)", Pattern.CASE_INSENSITIVE);
+	private static final Pattern BRAKE_AIR_ID = Pattern.compile("(^|[_/.-])(?:shoe|compressor|brake|rub|airhigh|airzero|air_?brake|air_?release|pneumatic)[^/]*$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern RUNNING_ID = Pattern.compile("(^|[_/.-])(?:run|flange|noise|rail|track|joint|bogie|wheel)[^/]*$", Pattern.CASE_INSENSITIVE);
+	private static final Pattern MOTOR_ID = Pattern.compile("(^|[_/.-])(?:motor|traction|inverter|vvvf|acceleration|deceleration|engine|drive)[^/]*$", Pattern.CASE_INSENSITIVE);
+	private static java.lang.reflect.Field holderField, motorField;
+	private static java.lang.reflect.Field[] runningFields;
+	private static java.lang.reflect.Field[] brakeAirFields;
 	private static boolean tagFailed;
 	private static final Map<Long, double[]> OCCLUSION_CACHE = new java.util.HashMap<>();
 	private static final float[] REACH = new float[2];
@@ -104,14 +116,15 @@ public final class MtrSounds {
 		return reach;
 	}
 
-	/** Output of {@link #collect}: per vehicle sound, x, y, z (where its OpenAL source is), gain, gainHF, mild cabin filter flag. */
+	/** Output of {@link #collect}: per vehicle sound, x, y, z (where its OpenAL source is), gain, gainHF, resolved muffle scale (0..1). */
 	static final int STRIDE = 6;
 
 	/**
 	 * Collects playing vehicle sounds near the listener for occlusion and cabin muffle.
 	 * Returns the count. sources[i] is the OpenAL source, or 0 when it must be matched by position.
 	 */
-	static int collect(float[][] holder, int[][] sourceHolder, double listenerX, double listenerY, double listenerZ, float seconds, boolean cabinFilter) {
+	static int collect(float[][] holder, int[][] sourceHolder, double listenerX, double listenerY, double listenerZ,
+					   float seconds, boolean cabinFilter, long ridingSidingId, SidingMufflerConfig activeCfg) {
 		synchronized (SOUNDS) {
 			float[] array = holder[0];
 			if (array.length < SOUNDS.size() * STRIDE) {
@@ -171,8 +184,19 @@ public final class MtrSounds {
 					if (!cabinFilter && smoothed[0] >= 0.999F && smoothed[1] >= 0.999F) {
 						continue;
 					}
-					final boolean mildCabinFilter = cabinFilter && !needsFullCabinMuffle(sound)
-							&& SoundFilters.belongsToRidingVehicle(OWNERS.get(sound), x, y, z);
+					final SidingMufflerConfig cfg = activeCfg == null ? SidingMufflerConfig.DEFAULT : activeCfg;
+					final float muffleScale;
+					if (!cabinFilter) {
+						muffleScale = 1.0F;
+					} else if (SoundFilters.belongsToRidingVehicle(OWNERS.get(sound), x, y, z)) {
+						final String sid = soundIdOf(sound);
+						if (ridingSidingId != 0 && !sid.isEmpty()) {
+							observeSound(ridingSidingId, sid);
+						}
+						muffleScale = cfg.scaleForOwnSound(sid, classifySound(sound));
+					} else {
+						muffleScale = cfg.scaleForOtherTrains();
+					}
 					final float[] history = source == 0 ? HISTORY.get(sound) : null;
 					final int rows = 1 + (history == null ? 0 : HISTORY_LENGTH);
 					if (array.length < (count + rows) * STRIDE || sources.length < count + rows) {
@@ -201,7 +225,7 @@ public final class MtrSounds {
 						array[i + 2] = rowZ;
 						array[i + 3] = smoothed[0];
 						array[i + 4] = smoothed[1];
-						array[i + 5] = mildCabinFilter ? 1 : 0;
+						array[i + 5] = muffleScale;
 						sources[count] = source;
 						count++;
 					}
@@ -274,7 +298,7 @@ public final class MtrSounds {
 		}
 	}
 
-	/** Called when MTR creates a BVE sound set (one per car): remembers its motor loops and its run loop. */
+	/** Called when MTR creates a BVE sound set (one per car): remembers its motor, running and brake/air loops. */
 	public static void tagBveMotorAndRun(Object bveVehicleSound) {
 		if (tagFailed) {
 			return;
@@ -284,50 +308,135 @@ public final class MtrSounds {
 				holderField = bveVehicleSound.getClass().getDeclaredField("vehicleLoopingSoundHolder");
 				holderField.setAccessible(true);
 				final Class<?> holderClass = holderField.getType();
-				motorField = holderClass.getDeclaredField("soundLoopMotor");
-				motorField.setAccessible(true);
-				runField = holderClass.getDeclaredField("soundLoopRun");
-				runField.setAccessible(true);
+				motorField = findField(holderClass, "soundLoopMotor");
+				runningFields = new java.lang.reflect.Field[]{
+						findField(holderClass, "soundLoopRun"),
+						findField(holderClass, "soundLoopFlange"),
+						findField(holderClass, "soundLoopNoise")
+				};
+				brakeAirFields = new java.lang.reflect.Field[]{
+						findField(holderClass, "soundLoopShoe"),
+						findField(holderClass, "soundLoopCompressor")
+				};
 			}
 			final Object holder = holderField.get(bveVehicleSound);
 			if (holder == null) {
 				return;
 			}
 			synchronized (SOUNDS) {
-				final Object motors = motorField.get(holder);
-				if (motors instanceof Object[]) {
-					for (final Object motor : (Object[]) motors) {
-						if (motor != null) {
-							MOTOR_AND_RUN.add(motor);
+				if (motorField != null) {
+					final Object motors = motorField.get(holder);
+					if (motors instanceof Object[]) {
+						for (final Object motor : (Object[]) motors) {
+							if (motor != null) {
+								BVE_CATEGORY.put(motor, (byte) SidingMufflerConfig.CATEGORY_MOTOR);
+							}
 						}
 					}
 				}
-				final Object run = runField.get(holder);
-				if (run != null) {
-					MOTOR_AND_RUN.add(run);
-				}
+				tagFields(holder, runningFields, (byte) SidingMufflerConfig.CATEGORY_RUNNING);
+				tagFields(holder, brakeAirFields, (byte) SidingMufflerConfig.CATEGORY_BRAKE_AIR);
 			}
 		} catch (Throwable t) {
 			tagFailed = true;
-			com.egehew.emtra.EmtraMod.LOGGER.warn("Could not read MTR's BVE motor/run sounds, using sound IDs to classify motor/run sounds: {}", t.toString());
+			com.egehew.emtra.EmtraMod.LOGGER.warn("Could not read MTR's BVE mechanical loops, using sound IDs to classify them: {}", t.toString());
 		}
 	}
 
-	/** Own-train sounds that should get the same cabin muffle as exterior sounds. */
-	private static boolean needsFullCabinMuffle(MovingSoundInstanceAbstractMapping sound) {
-		if (MOTOR_AND_RUN.contains(sound)) {
-			return true;
+	private static void tagFields(Object holder, java.lang.reflect.Field[] fields, byte category) throws IllegalAccessException {
+		if (fields == null) {
+			return;
 		}
-		Boolean byId = FULL_MUFFLE_BY_ID.get(sound);
-		if (byId == null) {
-			try {
-				byId = FULL_MUFFLE_ID.matcher(sound.getId2().getPath()).find();
-			} catch (Throwable t) {
-				byId = false;
+		for (final java.lang.reflect.Field field : fields) {
+			if (field == null) {
+				continue;
 			}
-			FULL_MUFFLE_BY_ID.put(sound, byId);
+			final Object loop = field.get(holder);
+			if (loop != null) {
+				BVE_CATEGORY.put(loop, category);
+			}
+		}
+	}
+
+	private static java.lang.reflect.Field findField(Class<?> owner, String name) {
+		try {
+			final java.lang.reflect.Field field = owner.getDeclaredField(name);
+			field.setAccessible(true);
+			return field;
+		} catch (NoSuchFieldException ignored) {
+			return null;
+		}
+	}
+
+	public static Set<String> getObservedSoundsForSiding(long sidingId) {
+		final Set<String> set = OBSERVED_BY_SIDING.get(sidingId);
+		if (set == null) {
+			return Collections.emptySet();
+		}
+		synchronized (set) {
+			return new LinkedHashSet<>(set);
+		}
+	}
+
+	private static void observeSound(long sidingId, String soundId) {
+		final Set<String> set = OBSERVED_BY_SIDING.computeIfAbsent(sidingId, k -> new LinkedHashSet<>());
+		synchronized (set) {
+			if (set.size() < MAX_OBSERVED_PER_SIDING) {
+				set.add(soundId);
+			}
+		}
+	}
+
+	private static String soundIdOf(MovingSoundInstanceAbstractMapping sound) {
+		String id = SOUND_ID_CACHE.get(sound);
+		if (id == null) {
+			try {
+				final org.mtr.mapping.holder.Identifier ident = sound.getId2();
+				id = ident == null ? "" : (ident.getNamespace() + ":" + ident.getPath()).toLowerCase(Locale.ROOT);
+			} catch (Throwable ignored) {
+				id = "";
+			}
+			SOUND_ID_CACHE.put(sound, id);
+		}
+		return id;
+	}
+
+	/** Classifies an own-train sound into one of {@link SidingMufflerConfig}'s category constants. */
+	private static int classifySound(MovingSoundInstanceAbstractMapping sound) {
+		final Byte tagged = BVE_CATEGORY.get(sound);
+		if (tagged != null) {
+			return tagged;
+		}
+		Byte byId = CATEGORY_BY_ID.get(sound);
+		if (byId == null) {
+			int cat = SidingMufflerConfig.CATEGORY_CABIN;
+			try {
+				cat = classifySoundPath(sound.getId2().getPath());
+			} catch (Throwable ignored) {
+			}
+			byId = (byte) cat;
+			CATEGORY_BY_ID.put(sound, byId);
 		}
 		return byId;
+	}
+
+	public static int classifySoundPath(String path) {
+		if (path == null || path.isEmpty()) {
+			return SidingMufflerConfig.CATEGORY_CABIN;
+		}
+		if (DOOR_ID.matcher(path).find()) {
+			return SidingMufflerConfig.CATEGORY_DOOR;
+		}
+		if (BRAKE_AIR_ID.matcher(path).find()) {
+			return SidingMufflerConfig.CATEGORY_BRAKE_AIR;
+		}
+		if (RUNNING_ID.matcher(path).find()) {
+			return SidingMufflerConfig.CATEGORY_RUNNING;
+		}
+		if (MOTOR_ID.matcher(path).find()) {
+			return SidingMufflerConfig.CATEGORY_MOTOR;
+		}
+		return SidingMufflerConfig.CATEGORY_CABIN;
 	}
 
 	static boolean isEmpty() {

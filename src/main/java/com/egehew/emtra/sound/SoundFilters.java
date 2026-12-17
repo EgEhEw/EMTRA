@@ -1,6 +1,8 @@
 package com.egehew.emtra.sound;
 
 import com.egehew.emtra.EmtraMod;
+import com.egehew.emtra.data.SidingMufflerConfig;
+import com.egehew.emtra.duck.ISidingMufflerConfig;
 import com.egehew.emtra.render.EmtraClientConfig;
 import com.egehew.emtra.render.mixin.VehicleRidingMovementAccessor;
 import org.lwjgl.openal.AL10;
@@ -36,14 +38,15 @@ import java.util.Arrays;
  */
 public final class SoundFilters {
 
-	private static final int MAX_SOURCE_ID = 384;
+	private static final int INITIAL_MAX_SOURCE_ID = 512;
+	private static final int HARD_MAX_SOURCE_ID = 4096;
 	private static final long UPDATE_INTERVAL_NANOS = 50_000_000L;
 	private static final float EPSILON = 0.002F;
 	private static final float OWN_SOUND_MUFFLE_SCALE = 0.15F;
 	private static final int MAX_OCCLUDING_BLOCKS = 12;
 
-	private static final int[] OUR_FILTER = new int[MAX_SOURCE_ID + 1];
-	private static final boolean[] ATTACHED = new boolean[MAX_SOURCE_ID + 1];
+	private static int[] ourFilter = new int[INITIAL_MAX_SOURCE_ID + 1];
+	private static boolean[] attached = new boolean[INITIAL_MAX_SOURCE_ID + 1];
 
 	private static final boolean REMASTERED_LOADED = remasteredLoaded();
 
@@ -52,13 +55,15 @@ public final class SoundFilters {
 	private static final float[] Z = new float[1];
 	private static final float[][] MTR_SOUNDS = {new float[0]};
 	private static final int[][] MTR_SOURCES = {new int[0]};
-	private static final int[] VEHICLE_ENTRY = new int[MAX_SOURCE_ID + 1];
+	private static int[] vehicleEntry = new int[INITIAL_MAX_SOURCE_ID + 1];
 	private static final float[] OCCLUSION_RESULT = new float[3];
 
 	/** Vehicle cars as capsules: x1, y1, z1, x2, y2, z2, radius. */
 	private static double[] capsules = new double[0];
 	private static int capsuleCount;
 	private static long cabinVehicleId;
+	private static long cabinSidingId;
+	private static SidingMufflerConfig cabinConfig = SidingMufflerConfig.DEFAULT;
 
 	private static float muffle;
 	/** Riding (0..1, fades with the boarding fade time) and door openness (0..1, fades with the door fade time). */
@@ -88,15 +93,30 @@ public final class SoundFilters {
 		final float seconds = lastNanos == 0 ? 0 : Math.min(0.25F, (now - lastNanos) / 1E9F);
 		lastNanos = now;
 		try {
-			// Boarding/alighting and the doors fade separately: the doors with their own, longer fade, so opening and
+			// Boarding/alighting and the doors fade separately: the doors with their own fade, so opening and
 			// closing them lets the outside in gradually instead of at once.
-			riding = approach(riding, findMuffleTarget(), EmtraClientConfig.TRAIN_MUFFLE_FADE_MS / 1000F, seconds);
+			final boolean wasRiding = riding > EPSILON;
+			final float ridingTarget = findMuffleTarget();
+			if (!wasRiding && ridingTarget > 0) {
+				// Snap door openness on the exact frame we board so boarding a train with open doors does not dip muffled first.
+				door = doorTarget;
+			}
+			final SidingMufflerConfig activeCfg = cabinConfig == null ? SidingMufflerConfig.DEFAULT : cabinConfig;
+			final int fadeMs = activeCfg.enabled ? activeCfg.fadeMs : EmtraClientConfig.TRAIN_MUFFLE_FADE_MS;
+			final int doorFadeMs = activeCfg.enabled ? activeCfg.doorFadeMs : EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS;
+			final int doorOpenPct = activeCfg.enabled ? activeCfg.doorOpen : EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN;
+			riding = approach(riding, ridingTarget, fadeMs / 1000F, seconds);
 			if (riding == 0) {
 				cabinVehicleId = 0;
+				cabinSidingId = 0;
 				capsuleCount = 0;
+				door = 0;
+				doorTarget = 0;
+				cabinConfig = SidingMufflerConfig.DEFAULT;
+			} else {
+				door = approach(door, doorTarget, doorFadeMs / 1000F, seconds);
 			}
-			door = approach(door, doorTarget, EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS / 1000F, seconds);
-			muffle = riding * (1 - door * EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN / 100F);
+			muffle = riding * (1 - door * doorOpenPct / 100F);
 			final boolean vehicleSounds = !MtrSounds.isEmpty() && (occlusionActive() || EmtraClientConfig.SOUND_DEBUG || muffle > EPSILON);
 			if (muffle <= EPSILON && !vehicleSounds && !anyAttached) {
 				return;
@@ -178,6 +198,10 @@ public final class SoundFilters {
 		return owner == null ? capsuleCount > 0 && insideVehicle(x, y, z) : owner == cabinVehicleId;
 	}
 
+	static float cabinMuffleAmount(float fullAmount, boolean relative, float scale) {
+		return relative ? 0 : fullAmount * Math.max(0F, Math.min(1F, scale));
+	}
+
 	static float cabinMuffleAmount(float fullAmount, boolean relative, boolean mild) {
 		return relative ? 0 : fullAmount * (mild ? OWN_SOUND_MUFFLE_SCALE : 1);
 	}
@@ -215,6 +239,11 @@ public final class SoundFilters {
 		if (vehicle == null) {
 			return 0;
 		}
+		cabinConfig = resolveSidingMufflerConfig(vehicle);
+		cabinSidingId = vehicle.vehicleExtraData != null ? vehicle.vehicleExtraData.getSidingId() : 0;
+		if (cabinConfig.enabled && !cabinConfig.muffleActive) {
+			return 0;
+		}
 		cabinVehicleId = ridingVehicleId;
 		capsuleCount = 0;
 		buildCapsules(vehicle);
@@ -224,6 +253,14 @@ public final class SoundFilters {
 		final double moving = Math.min(1, doorValue * 2);
 		doorTarget = (float) (moving * moving * (3 - 2 * moving));
 		return 1;
+	}
+
+	private static SidingMufflerConfig resolveSidingMufflerConfig(VehicleExtension vehicle) {
+		if (vehicle.vehicleExtraData != null && (Object) vehicle.vehicleExtraData instanceof ISidingMufflerConfig extra) {
+			final SidingMufflerConfig cfg = extra.emtra$getMufflerConfig();
+			return cfg == null ? SidingMufflerConfig.DEFAULT : cfg;
+		}
+		return SidingMufflerConfig.DEFAULT;
 	}
 
 	private static void buildCapsules(VehicleExtension vehicle) {
@@ -280,8 +317,8 @@ public final class SoundFilters {
 		if (currentContext != context) {
 			// New sound engine (F3+T, device change): old filter names belong to the old context.
 			context = currentContext;
-			Arrays.fill(OUR_FILTER, 0);
-			Arrays.fill(ATTACHED, false);
+			Arrays.fill(ourFilter, 0);
+			Arrays.fill(attached, false);
 			anyAttached = false;
 			efx = ALC10.alcIsExtensionPresent(ALC10.alcGetContextsDevice(currentContext), "ALC_EXT_EFX");
 			if (!efx) {
@@ -292,39 +329,54 @@ public final class SoundFilters {
 	}
 
 	private static void apply(boolean vehicleSounds, float seconds) {
-		final float muffleVolume = EmtraClientConfig.TRAIN_MUFFLE_VOLUME / 100F;
-		final float muffleTreble = EmtraClientConfig.TRAIN_MUFFLE_TREBLE / 100F;
+		final SidingMufflerConfig activeCfg = cabinConfig == null ? SidingMufflerConfig.DEFAULT : cabinConfig;
+		final float muffleVolume = (activeCfg.enabled ? activeCfg.volume : EmtraClientConfig.TRAIN_MUFFLE_VOLUME) / 100F;
+		final float muffleTreble = (activeCfg.enabled ? activeCfg.treble : EmtraClientConfig.TRAIN_MUFFLE_TREBLE) / 100F;
 		AL10.alGetListener3f(AL10.AL_POSITION, X, Y, Z);
 		final double listenerX = X[0], listenerY = Y[0], listenerZ = Z[0];
 		if (vehicleSounds && occlusionActive()) {
 			SoundPaths.beginUpdate(listenerX, listenerY, listenerZ);
 		}
-		final int mtrSounds = vehicleSounds ? MtrSounds.collect(MTR_SOUNDS, MTR_SOURCES, listenerX, listenerY, listenerZ, seconds, muffle > EPSILON) : 0;
+		final int mtrSounds = vehicleSounds
+				? MtrSounds.collect(MTR_SOUNDS, MTR_SOURCES, listenerX, listenerY, listenerZ, seconds, muffle > EPSILON, cabinSidingId, activeCfg)
+				: 0;
 		if (mtrSounds == 0 && muffle <= EPSILON && !anyAttached) {
 			return;
 		}
 		final float[] mtr = MTR_SOUNDS[0];
 		final int[] mtrSources = MTR_SOURCES[0];
+		int maxSourceId = INITIAL_MAX_SOURCE_ID;
+		if (REMASTERED_LOADED) {
+			maxSourceId = Math.max(maxSourceId, RemasteredSoundFilters.maxSourceId());
+		}
+		for (int i = 0; i < mtrSounds; i++) {
+			if (mtrSources[i] > maxSourceId) {
+				maxSourceId = mtrSources[i];
+			}
+		}
+		maxSourceId = Math.min(maxSourceId, HARD_MAX_SOURCE_ID);
+		ensureSourceCapacity(maxSourceId);
+
 		// Vehicle sounds whose OpenAL source is known.
-		Arrays.fill(VEHICLE_ENTRY, -1);
+		Arrays.fill(vehicleEntry, 0, maxSourceId + 1, -1);
 		for (int i = 0; i < mtrSounds; i++) {
 			final int source = mtrSources[i];
-			if (source > 0 && source <= MAX_SOURCE_ID) {
-				VEHICLE_ENTRY[source] = i;
+			if (source > 0 && source <= maxSourceId) {
+				vehicleEntry[source] = i;
 			}
 		}
 		boolean stillAttached = false;
 
-		for (int source = 1; source <= MAX_SOURCE_ID; source++) {
+		for (int source = 1; source <= maxSourceId; source++) {
 			if (!AL10.alIsSource(source)) {
-				ATTACHED[source] = false;
+				attached[source] = false;
 				continue;
 			}
 			final boolean relative = AL10.alGetSourcei(source, AL10.AL_SOURCE_RELATIVE) == AL10.AL_TRUE;
 			AL10.alGetSource3f(source, AL10.AL_POSITION, X, Y, Z);
 			final float sx = X[0], sy = Y[0], sz = Z[0];
 
-			int entry = VEHICLE_ENTRY[source];
+			int entry = vehicleEntry[source];
 			if (entry < 0 && !relative) {
 				for (int i = 0; i < mtrSounds; i++) {
 					final int j = i * MtrSounds.STRIDE;
@@ -335,32 +387,34 @@ public final class SoundFilters {
 				}
 			}
 			float occlusionGain = 1, occlusionGainHF = 1;
-			boolean mildCabinFilter = false;
+			float muffleScale = activeCfg.scaleForWorld();
 			if (entry >= 0) {
 				statMatched++;
 				final int j = entry * MtrSounds.STRIDE;
 				occlusionGain = mtr[j + 3];
 				occlusionGainHF = mtr[j + 4];
-				mildCabinFilter = mtr[j + 5] > 0;
+				muffleScale = mtr[j + 5];
 				if (occlusionGain < 0.01F) {
 					statSilenced++;
 				}
 			}
 
-			final float amount = cabinMuffleAmount(muffle, relative, mildCabinFilter);
+			final float amount = cabinMuffleAmount(muffle, relative, muffleScale);
 
-			final boolean filterNeeded = occlusionGain < 0.999F || occlusionGainHF < 0.999F || amount > EPSILON;
-			final float gain = filterNeeded ? occlusionGain * (1 - amount * (1 - muffleVolume)) : 1;
-			final float gainHF = filterNeeded ? occlusionGainHF * (1 - amount * (1 - muffleTreble)) : 1;
+			final float rawGain = occlusionGain * (1 - amount * (1 - muffleVolume));
+			final float rawGainHF = occlusionGainHF * (1 - amount * (1 - muffleTreble));
+			final boolean filterNeeded = rawGain < 0.999F || rawGainHF < 0.999F;
+			final float gain = filterNeeded ? rawGain : 1;
+			final float gainHF = filterNeeded ? rawGainHF : 1;
 			// Serialize the fallback with SPR's first attachment and Minecraft's source deletion.
 			if (REMASTERED_LOADED) {
 				synchronized (RemasteredSoundFilters.class) {
 					if (!AL10.alIsSource(source)) {
-						ATTACHED[source] = false;
+						attached[source] = false;
 						continue;
 					}
 					if (RemasteredSoundFilters.update(source, gain, gainHF)) {
-						ATTACHED[source] = false;
+						attached[source] = false;
 					} else {
 						applyDirectFilter(source, filterNeeded, gain, gainHF);
 					}
@@ -391,21 +445,31 @@ public final class SoundFilters {
 
 	private static long statLast, statUpdates, statFiltered, statMatched, statSilenced;
 
+	private static void ensureSourceCapacity(int maxSourceId) {
+		if (maxSourceId < ourFilter.length) {
+			return;
+		}
+		final int newLength = Math.min(HARD_MAX_SOURCE_ID + 1, Math.max(maxSourceId + 1, ourFilter.length * 2));
+		ourFilter = Arrays.copyOf(ourFilter, newLength);
+		attached = Arrays.copyOf(attached, newLength);
+		vehicleEntry = Arrays.copyOf(vehicleEntry, newLength);
+	}
+
 	private static void applyDirectFilter(int source, boolean filterNeeded, float gain, float gainHF) {
 		if (filterNeeded) {
 			setFilter(source, gain, gainHF);
-		} else if (ATTACHED[source]) {
+		} else if (attached[source]) {
 			AL10.alSourcei(source, EXTEfx.AL_DIRECT_FILTER, EXTEfx.AL_FILTER_NULL);
 		}
-		ATTACHED[source] = filterNeeded;
+		attached[source] = filterNeeded;
 	}
 
 	private static void setFilter(int source, float gain, float gainHF) {
-		int filter = OUR_FILTER[source];
+		int filter = ourFilter[source];
 		if (filter == 0) {
 			filter = EXTEfx.alGenFilters();
 			EXTEfx.alFilteri(filter, EXTEfx.AL_FILTER_TYPE, EXTEfx.AL_FILTER_LOWPASS);
-			OUR_FILTER[source] = filter;
+			ourFilter[source] = filter;
 		}
 		EXTEfx.alFilterf(filter, EXTEfx.AL_LOWPASS_GAIN, Math.max(0, Math.min(1, gain)));
 		EXTEfx.alFilterf(filter, EXTEfx.AL_LOWPASS_GAINHF, Math.max(0, Math.min(1, gainHF)));

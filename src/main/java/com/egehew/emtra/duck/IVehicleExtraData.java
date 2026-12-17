@@ -12,4 +12,6 @@ public interface IVehicleExtraData {
 	long emtra$getDynamicRepeatIndex2();
 	double emtra$getDynamicTotalDistance();
 	void emtra$setDynamicValues(long repeatIndex1, long repeatIndex2, double totalDistance);
+	boolean emtra$hasCustomPath();
+	void emtra$setHasCustomPath(boolean hasCustomPath);
 }

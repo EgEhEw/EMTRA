@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 
 /**
  * EMTRA client options. Opened from the mod list (Forge "Config" button, Mod Menu on Fabric).
@@ -31,7 +32,7 @@ import java.util.function.IntConsumer;
 public class EmtraConfigScreen extends MTRScreenBase {
 
 	private static final int ROW_HEIGHT = 16;
-	private static final int CONTROL_WIDTH = 90;
+	private static final int CONTROL_WIDTH = 130;
 	private static final int TOP = 22;
 	private static final int BOTTOM_MARGIN = 30;
 
@@ -50,7 +51,7 @@ public class EmtraConfigScreen extends MTRScreenBase {
 				AlternatePlatformConfig.setConfiguredProvider(AlternatePlatformConfig.getConfiguredProvider() == Provider.EMTRA ? Provider.MAGIC : Provider.EMTRA);
 				pressed.setMessage(text(TextHelper.literal(AlternatePlatformConfig.getConfiguredProvider().name())));
 			});
-			rows.add(new Row("options.emtra.alternate_platform_system", provider, null, 0));
+			rows.add(new Row("options.emtra.alternate_platform_system", provider, null, null, 1));
 		}
 		section("options.emtra.section_signals");
 		toggle("options.emtra.create_style_signals", SignalConfig::isCreateSignalsEnabled, value -> {
@@ -63,17 +64,17 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		toggle("options.emtra.render_rail_cache", () -> EmtraClientConfig.RENDER_RAIL_CACHE, value -> EmtraClientConfig.RENDER_RAIL_CACHE = value);
 		toggle("options.emtra.render_catenary_cache", () -> EmtraClientConfig.RENDER_CATENARY_CACHE, value -> EmtraClientConfig.RENDER_CATENARY_CACHE = value);
 		toggle("options.emtra.advanced_sway", () -> EmtraClientConfig.ADVANCED_SWAY, value -> EmtraClientConfig.ADVANCED_SWAY = value);
-		swaySlider("options.emtra.sway_horizontal", EmtraClientConfig.SWAY_HORIZONTAL, value -> EmtraClientConfig.SWAY_HORIZONTAL = value);
-		swaySlider("options.emtra.sway_vertical", EmtraClientConfig.SWAY_VERTICAL, value -> EmtraClientConfig.SWAY_VERTICAL = value);
-		swaySlider("options.emtra.sway_brake_pitch", EmtraClientConfig.SWAY_BRAKE_PITCH, value -> EmtraClientConfig.SWAY_BRAKE_PITCH = value);
+		slider("options.emtra.sway_horizontal", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_HORIZONTAL, value -> EmtraClientConfig.SWAY_HORIZONTAL = value);
+		slider("options.emtra.sway_vertical", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_VERTICAL, value -> EmtraClientConfig.SWAY_VERTICAL = value);
+		slider("options.emtra.sway_brake_pitch", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_BRAKE_PITCH, value -> EmtraClientConfig.SWAY_BRAKE_PITCH = value);
 		toggle("options.emtra.render_stats", () -> EmtraClientConfig.RENDER_STATS, value -> EmtraClientConfig.RENDER_STATS = value);
 		section("options.emtra.section_sound");
 		toggle("options.emtra.train_muffle", () -> EmtraClientConfig.TRAIN_MUFFLE, value -> EmtraClientConfig.TRAIN_MUFFLE = value);
-		slider("options.emtra.train_muffle_volume", 20, 5, "%", EmtraClientConfig.TRAIN_MUFFLE_VOLUME, value -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME = value);
-		slider("options.emtra.train_muffle_treble", 20, 5, "%", EmtraClientConfig.TRAIN_MUFFLE_TREBLE, value -> EmtraClientConfig.TRAIN_MUFFLE_TREBLE = value);
-		slider("options.emtra.train_muffle_door_open", 20, 5, "%", EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN = value);
-		slider("options.emtra.train_muffle_fade", 25, 100, " ms", EmtraClientConfig.TRAIN_MUFFLE_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS = value);
-		slider("options.emtra.train_muffle_door_fade", 20, 50, " ms", EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS = value);
+		slider("options.emtra.train_muffle_volume", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME, value -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME = value);
+		slider("options.emtra.train_muffle_treble", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_TREBLE, value -> EmtraClientConfig.TRAIN_MUFFLE_TREBLE = value);
+		slider("options.emtra.train_muffle_door_open", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN = value);
+		slider("options.emtra.train_muffle_fade", 25, 100, " ms", () -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS = value);
+		slider("options.emtra.train_muffle_door_fade", 20, 50, " ms", () -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS = value);
 		toggle("options.emtra.sound_debug", () -> EmtraClientConfig.SOUND_DEBUG, value -> EmtraClientConfig.SOUND_DEBUG = value);
 		buttonDone = new ButtonWidgetExtension(0, 0, 0, 20, TextHelper.translatable("gui.done"), button -> onClose2());
 	}
@@ -89,8 +90,8 @@ public class EmtraConfigScreen extends MTRScreenBase {
 				addChild(new ClickableWidget(row.button));
 			} else if (row.slider != null) {
 				row.slider.setHeight(16);
-				IDrawing.setPositionAndWidth(row.slider, controlX, 0, CONTROL_WIDTH - 6 - GraphicsHolder.getTextWidth("2500 ms"));
-				row.slider.setValue(row.initialSliderValue);
+				IDrawing.setPositionAndWidth(row.slider, controlX, 0, Math.max(40, CONTROL_WIDTH - 6 - GraphicsHolder.getTextWidth("2500 ms")));
+				row.slider.setValue(row.getCurrentSliderStep());
 				addChild(new ClickableWidget(row.slider));
 			}
 		}
@@ -164,7 +165,7 @@ public class EmtraConfigScreen extends MTRScreenBase {
 	}
 
 	private void section(String key) {
-		rows.add(new Row(key, null, null, 0));
+		rows.add(new Row(key, null, null, null, 1));
 	}
 
 	private void toggle(String key, BooleanSupplier getter, Consumer<Boolean> setter) {
@@ -173,36 +174,39 @@ public class EmtraConfigScreen extends MTRScreenBase {
 			setter.accept(!getter.getAsBoolean());
 			holder[0].refresh();
 		});
-		holder[0] = new Row(key, button, null, 0);
+		holder[0] = new Row(key, button, null, null, 1);
 		holder[0].getter = getter;
 		rows.add(holder[0]);
 	}
 
-	private void slider(String key, int steps, int stepSize, String unit, int currentValue, IntConsumer setter) {
-		final WidgetShorterSlider slider = new WidgetShorterSlider(0, 0, steps, value -> value * stepSize + unit, value -> setter.accept(value * stepSize));
-		rows.add(new Row(key, null, slider, Math.round((float) currentValue / stepSize)));
+	private void slider(String key, int steps, int stepSize, String unit, IntSupplier getter, IntConsumer setter) {
+		final ConfigSlider slider = new ConfigSlider(steps, stepSize, unit, setter);
+		rows.add(new Row(key, null, slider, getter, stepSize));
 	}
 
-	private void swaySlider(String key, int currentValue, IntConsumer setter) {
-		rows.add(new Row(key, null, new SwaySlider(setter), currentValue));
-	}
-
-	private static final class SwaySlider extends WidgetShorterSlider {
+	/**
+	 * {@link WidgetShorterSlider}'s 5th constructor arg is only a Shift-click hook, while normal clicks/drags call
+	 * {@link #applyValue2()} (a no-op on the base class). Overriding {@code applyValue2()} ensures every slider
+	 * updates {@link EmtraClientConfig} immediately as it is moved.
+	 */
+	private static final class ConfigSlider extends WidgetShorterSlider {
+		private final int stepSize;
 		private final IntConsumer setter;
 
-		private SwaySlider(IntConsumer setter) {
-			super(0, 0, EmtraClientConfig.SWAY_MAX_PERCENT, value -> value + "%", null);
+		private ConfigSlider(int steps, int stepSize, String unit, IntConsumer setter) {
+			super(0, 0, steps, value -> value * stepSize + unit, null);
+			this.stepSize = stepSize;
 			this.setter = setter;
 		}
 
 		@Override
 		protected void applyValue2() {
-			setter.accept(getIntValue());
+			setter.accept(getIntValue() * stepSize);
 		}
 	}
 
 	private static Text text(MutableText mutableText) {
-		return new Text(mutableText.data);
+		return Text.cast(mutableText);
 	}
 
 	private static final class Row {
@@ -211,16 +215,24 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		private final ButtonWidgetExtension button;
 		@Nullable
 		private final WidgetShorterSlider slider;
-		private final int initialSliderValue;
+		@Nullable
+		private final IntSupplier sliderGetter;
+		private final int sliderStepSize;
 		private BooleanSupplier getter;
 		private int y;
 		private boolean visible = true;
 
-		private Row(String key, @Nullable ButtonWidgetExtension button, @Nullable WidgetShorterSlider slider, int initialSliderValue) {
+		private Row(String key, @Nullable ButtonWidgetExtension button, @Nullable WidgetShorterSlider slider,
+					@Nullable IntSupplier sliderGetter, int sliderStepSize) {
 			this.key = key;
 			this.button = button;
 			this.slider = slider;
-			this.initialSliderValue = initialSliderValue;
+			this.sliderGetter = sliderGetter;
+			this.sliderStepSize = Math.max(1, sliderStepSize);
+		}
+
+		private int getCurrentSliderStep() {
+			return sliderGetter == null ? 0 : Math.round((float) sliderGetter.getAsInt() / sliderStepSize);
 		}
 
 		private void refresh() {

@@ -35,6 +35,8 @@ public abstract class VehicleExtraDataMixin extends VehicleExtraDataSchema imple
 	private long emtra$dynamicRepeatIndex2 = -1;
 	@Unique
 	private boolean emtra$pathChanged = false;
+	@Unique
+	private boolean emtra$hasCustomPath = false;
 
 	@Override
 	public void emtra$setPath(ObjectArrayList<PathData> newPath, long newRepeatIndex1, long newRepeatIndex2, double newTotalDistance) {
@@ -45,6 +47,17 @@ public abstract class VehicleExtraDataMixin extends VehicleExtraDataSchema imple
 		this.emtra$dynamicRepeatIndex2 = newRepeatIndex2;
 		this.emtra$dynamicTotalDistance = newTotalDistance;
 		this.emtra$pathChanged = true;
+		this.emtra$hasCustomPath = true;
+	}
+
+	@Override
+	public boolean emtra$hasCustomPath() {
+		return emtra$hasCustomPath;
+	}
+
+	@Override
+	public void emtra$setHasCustomPath(boolean hasCustomPath) {
+		this.emtra$hasCustomPath = hasCustomPath;
 	}
 
 	@Override
@@ -88,11 +101,13 @@ public abstract class VehicleExtraDataMixin extends VehicleExtraDataSchema imple
 	private void emtra$onCopy(int pathUpdateIndex, CallbackInfoReturnable<VehicleExtraData> cir) {
 		final VehicleExtraData copy = cir.getReturnValue();
 		if (copy != null && (Object) copy instanceof IVehicleExtraData) {
-			((IVehicleExtraData) (Object) copy).emtra$setDynamicValues(
+			final IVehicleExtraData copyExtra = (IVehicleExtraData) (Object) copy;
+			copyExtra.emtra$setDynamicValues(
 				emtra$dynamicRepeatIndex1,
 				emtra$dynamicRepeatIndex2,
 				emtra$dynamicTotalDistance
 			);
+			copyExtra.emtra$setHasCustomPath(emtra$hasCustomPath);
 		}
 	}
 

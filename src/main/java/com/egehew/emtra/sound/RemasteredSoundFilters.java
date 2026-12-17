@@ -146,6 +146,17 @@ public final class RemasteredSoundFilters {
 				? target : new Filter(gain, gainHF);
 	}
 
+	/** Highest OpenAL source ID currently registered by Minecraft's sound engine. */
+	static synchronized int maxSourceId() {
+		int max = 0;
+		for (final Integer id : SOURCES.keySet()) {
+			if (id != null && id > max) {
+				max = id;
+			}
+		}
+		return max;
+	}
+
 	/** Updates a registered source. Returns true once SPR owns its direct filter. */
 	static synchronized boolean update(int source, float cabinGain, float cabinHF) {
 		final Source state = SOURCES.get(source);

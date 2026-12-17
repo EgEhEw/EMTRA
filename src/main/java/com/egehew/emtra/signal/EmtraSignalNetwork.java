@@ -92,6 +92,7 @@ public final class EmtraSignalNetwork {
 	private final Set<Long> activeVehiclesThisTick = new HashSet<>();
 
 	private boolean topologyDirty = true;
+	private boolean firstTickAfterLoad = true;
 	private boolean saveDirty = false;
 	private long topologyRevision = 0L;
 	private long stateRevision = 0L;
@@ -973,6 +974,36 @@ public final class EmtraSignalNetwork {
 		// Pass 2: re-apply active chain & braking reservations (after all physical occupancies are recorded).
 		reapplyReservations(vehicleChainReservations);
 		reapplyReservations(vehicleBrakingReservations);
+
+		// On the first tick after world load, pre-reserve signals for already-moving trains BEFORE any
+		// stopped train simulates, preventing stopped trains from stealing a junction from an approaching train.
+		if (firstTickAfterLoad) {
+			firstTickAfterLoad = false;
+			for (final Siding siding : data.sidings) {
+				if (!((Object) siding instanceof ISignalSiding)) {
+					continue;
+				}
+				for (final Vehicle vehicle : ((ISignalSiding) (Object) siding).emtra$sigGetVehicles()) {
+					if (vehicle == null || !vehicle.getIsOnRoute() || vehicle.vehicleExtraData == null) {
+						continue;
+					}
+					if (!((Object) vehicle instanceof ISignalVehicle sigVehicle)) {
+						continue;
+					}
+					final TransportMode mode = sigVehicle.emtra$sigGetTransportMode();
+					if ((mode != null && mode.continuousMovement) || sigVehicle.emtra$sigIsCurrentlyManual()) {
+						continue;
+					}
+					final double spd = sigVehicle.emtra$sigGetSpeed();
+					if (spd <= 0.0D) {
+						continue;
+					}
+					final double decel = vehicle.vehicleExtraData.getDeceleration();
+					final double safeStop = decel > 0.0D ? (0.5D * spd * spd / decel) : 0.0D;
+					scout(vehicle, sigVehicle.emtra$sigGetRailProgress(), safeStop, sigVehicle.emtra$sigGetPathStoppingPoint(), true, false);
+				}
+			}
+		}
 	}
 
 	/** Explicit vehicle occupancy entry point for headless testing without SidingMixin. */

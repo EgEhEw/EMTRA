@@ -36,7 +36,10 @@ public final class EmtraMixinPlugin implements IMixinConfigPlugin {
 			case "DepotMixin", "DepotSchemaMixin", "RoutePlatformDataSchemaMixin",
 					"RailSignalMixin", "DataSyncSignalMixin", "SimulatorSignalMixin",
 					"SidingSignalMixin", "VehicleSignalMixin", "VehicleExtraDataSignalMixin",
-					"BlockSignalBaseMixin", "BlockSignalBaseUseMixin", "ItemBrushSignalMixin" -> true;
+					"BlockSignalBaseMixin", "BlockSignalBaseUseMixin", "ItemBrushSignalMixin",
+					"SidingDivertedPathMixin",
+					"SidingMufflerDataMixin", "SidingMufflerSyncMixin", "VehicleMufflerMixin",
+					"VehicleExtraDataMufflerMixin", "VehicleExtraDataMufflerCopyMixin" -> true;
 			default -> emtraRouting;
 		};
 	}

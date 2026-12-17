@@ -3,7 +3,9 @@ import com.egehew.emtra.compat.AlternatePlatformConfig.Provider;
 import com.egehew.emtra.compat.EmtraMixinPlugin;
 import com.egehew.emtra.compat.MagicMtrCompat;
 import com.egehew.emtra.data.ArrivalRouting;
+import com.egehew.emtra.data.DivertedVehicleState;
 import com.egehew.emtra.data.RoutingPathData;
+import com.egehew.emtra.data.SidingMufflerConfig;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.render.PidsTextPatch;
 import com.egehew.emtra.signal.EmtraPauseState;
@@ -52,6 +54,8 @@ public final class RegressionChecks {
         testCreateSignalling();
         testSignalAspectConfig();
         testSingleplayerPauseClock();
+        testSidingMufflerConfig();
+        testDivertedVehiclePersistence();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -172,32 +176,89 @@ public final class RegressionChecks {
                 && nonWrap.path.get(5).getEndDistance() == Double.MAX_VALUE && Math.abs(nonWrap.totalDistance - 50.0) < 0.01,
                 "Non-wrap diversion preserves Double.MAX_VALUE repeating sentinel and exact loop bounds");
 
-        // (b) Wrap-around diversion across 10 consecutive laps MUST NOT bloat path length or totalDistance!
-        List<PathData> currentLoop = loopPath;
-        long r1 = 1, r2 = 5;
-        for (int lap = 0; lap < 10; lap++) {
-            List<PathData> altWrap = List.of(
-                    path(0, 0, 0, 0),
-                    path(ALTERNATE.getId(), 1000, 1, 10),
-                    path(0, 0, 1, 20),
-                    path(NEXT.getId(), 1000, 0, 30) // merge target = index 1 (repeatIndex1)
+        // (b) Wrap-around diversion across 10 consecutive laps MUST NOT bloat path length or totalDistance,
+        //     AND MUST close at a real dwell stop (dwellTime > 0) after >= vehicleLength of shared track
+        //     so trains NEVER stop at a mid-track switch or teleport trailing cars sideways!
+        List<PathData> topkapiLoop = List.of(
+                path(0, 0, 0, 0),                    // 0: siding -> Topkapi P1
+                path(PRIMARY.getId(), 20000, 0, 10), // 1: Topkapi P1 arrival (stop 0)
+                path(0, 0, 0, 20),                   // 2 (repeatIndex1): reverse out of P1
+                path(0, 0, 0, 30),                   // 3: P1 exit track (lower branch)
+                path(0, 0, 0, 40),                   // 4: shared track #1 after switch (10m)
+                path(0, 0, 0, 50),                   // 5: shared track #2 (10m)
+                path(NEXT.getId(), 10000, 1, 60),    // 6: Next Station platform (10m, dwell=10000 -> total shared 30m >= 25m train!)
+                path(0, 0, 1, 70),                   // 7: return track
+                path(0, 0, 1, 80),                   // 8: Topkapi approach before switch
+                path(0, 0, 1, 90),                   // 9: switch -> P1
+                path(PRIMARY.getId(), 20000, 2, 100),// 10: Topkapi P1 (stop 2, loop end)
+                RoutingPathData.createRepeatingSentinel(110.0) // 11 (repeatIndex2)
+        );
+        List<PathData> altToP2 = List.of(
+                path(0, 0, 1, 0),                    // 0: shared approach
+                path(0, 0, 1, 10),                   // 1 (divAltIndex): switch -> P2
+                path(ALTERNATE.getId(), 20000, 2, 20), // 2: Topkapi P2
+                path(0, 0, 2, 30),                   // 3: reverse out of P2
+                path(0, 0, 2, 40),                   // 4: P2 crossover -> merge
+                path(0, 0, 2, 50)                    // 5 (mergeAltIndex): matches topkapiLoop[4] (shared track #1!)
+        );
+        // Lap 1: wrap-around merge at switch (mergeCurrentIndex=4, dwell=0) MUST advance wrap close to [6] (NEXT, dwell=10000)
+        RoutingPathData.SpliceResult wrappedLap1 = RoutingPathData.spliceAlternatePath(
+                topkapiLoop, altToP2, 9, 1, 2, 4, 5, true, 2, 11, 25.0, DATA
+        );
+        int lap1R1 = (int) wrappedLap1.repeatIndex1;
+        int lap1R2 = (int) wrappedLap1.repeatIndex2;
+        check(lap1R1 == 7 && lap1R2 == wrappedLap1.path.size() - 1,
+                "Wrap-around closes cleanly AFTER Next Station platform (r1=" + lap1R1 + ", r2=" + lap1R2 + ")");
+        check(wrappedLap1.path.get(lap1R2 - 1).getDwellTime() == 10000
+                && wrappedLap1.path.get(lap1R2 - 1).getSavedRailBaseId() == NEXT.getId(),
+                "Wrap-around endpoint is a scheduled dwell platform (never stops at mid-track switch)");
+        check(wrappedLap1.path.get(lap1R2).getEndDistance() == Double.MAX_VALUE,
+                "Wrap-around preserves Double.MAX_VALUE repeating sentinel");
+        // Verify 30m of identical shared track immediately precedes both r1 and r2 (>= 25m vehicle length -> zero sideways teleport!)
+        double sharedSuffixLen = 0.0;
+        for (int k = 1; k <= 3; k++) {
+            PathData beforeR1 = wrappedLap1.path.get(lap1R1 - k);
+            PathData beforeR2 = wrappedLap1.path.get(lap1R2 - k);
+            check(beforeR1.getSavedRailBaseId() == beforeR2.getSavedRailBaseId()
+                    && Math.abs(beforeR1.getRailLength() - beforeR2.getRailLength()) < 0.01,
+                    "Shared suffix rail -" + k + " before r2 matches rail -" + k + " before r1");
+            sharedSuffixLen += beforeR2.getRailLength();
+        }
+        check(sharedSuffixLen >= 25.0, "Identical shared suffix covers full train length (" + sharedSuffixLen + "m >= 25m)");
+
+        // Lap 2..10: subsequent diversions back to P1 / P2 merge BEFORE r2 (non-wrap!) so path size stays constant forever!
+        List<PathData> currentLoop = wrappedLap1.path;
+        long r1 = wrappedLap1.repeatIndex1, r2 = wrappedLap1.repeatIndex2;
+        int expectedSize = currentLoop.size();
+        for (int lap = 2; lap <= 10; lap++) {
+            long targetPlat = (lap % 2 == 0) ? PRIMARY.getId() : ALTERNATE.getId();
+            List<PathData> altNext = List.of(
+                    path(0, 0, 1, 0),
+                    path(0, 0, 1, 10),
+                    path(targetPlat, 20000, 2, 20),
+                    path(0, 0, 2, 30),
+                    path(0, 0, 2, 40),
+                    path(0, 0, 2, 50) // matches currentLoop[13] (shared track #1 after P2/P1 exit)
             );
-            RoutingPathData.SpliceResult wrapped = RoutingPathData.spliceAlternatePath(
-                    currentLoop, altWrap, 3, 1, 1, 1, 3, true, r1, r2, DATA
+            RoutingPathData.SpliceResult nextLap = RoutingPathData.spliceAlternatePath(
+                    currentLoop, altNext, 9, 1, 2, 13, 5, false, r1, r2, 25.0, DATA
             );
-            currentLoop = wrapped.path;
-            r1 = wrapped.repeatIndex1;
-            r2 = wrapped.repeatIndex2;
-            check(currentLoop.size() == 6 && r1 == 1 && r2 == 5
-                    && currentLoop.get(5).getEndDistance() == Double.MAX_VALUE
-                    && Math.abs(wrapped.totalDistance - 50.0) < 0.01,
-                    "Wrap-around diversion stays bounded to 1 lap without duplicating route (lap " + lap + ", size=" + currentLoop.size() + ")");
+            currentLoop = nextLap.path;
+            r1 = nextLap.repeatIndex1;
+            r2 = nextLap.repeatIndex2;
+            check(currentLoop.size() == expectedSize && r1 == lap1R1 && r2 == lap1R2
+                    && currentLoop.get((int) r2).getEndDistance() == Double.MAX_VALUE
+                    && currentLoop.get((int) r2 - 1).getDwellTime() == 10000,
+                    "Alternating diversions across lap " + lap + " stay bounded at size=" + expectedSize);
         }
 
-        // (c) Auto-heal corrupted out-of-range railProgress from older bloated saves:
+        // (c) Auto-heal corrupted out-of-range railProgress from older bloated saves,
+        //     WITHOUT ever interrupting vanilla MTR's valid railProgress == totalDistance loop-end stop/dwell!
         double healed = RoutingPathData.wrapCorruptedProgress(loopPath, 135.0, 1, 5, 50.0);
         check(healed >= 10.0 && healed < 50.0 && Math.abs(healed - 15.0) < 0.01,
                 "Corrupted railProgress beyond totalDistance wraps cleanly back into [repeat1Start, totalDistance) (got " + healed + ")");
+        check(RoutingPathData.wrapCorruptedProgress(loopPath, 50.0, 1, 5, 50.0) < 0.0,
+                "Valid vanilla MTR loop-end stop at railProgress == totalDistance is NOT interrupted by auto-heal");
         check(RoutingPathData.wrapCorruptedProgress(loopPath, 25.0, 1, 5, 50.0) < 0.0,
                 "Healthy in-range railProgress is left untouched by auto-heal");
     }
@@ -758,6 +819,105 @@ public final class RegressionChecks {
         } finally {
             Files.deleteIfExists(tmpSave);
         }
+    }
+
+    private static void testSidingMufflerConfig() {
+        check(!SidingMufflerConfig.DEFAULT.enabled, "Default siding muffler config is disabled (inherits global)");
+        check("".equals(SidingMufflerConfig.DEFAULT.encode()), "Default siding muffler config encodes to empty string");
+        check(SidingMufflerConfig.DEFAULT.equals(SidingMufflerConfig.decode(null)), "Null decodes to default");
+        check(SidingMufflerConfig.DEFAULT.equals(SidingMufflerConfig.decode("")), "Empty decodes to default");
+        check(SidingMufflerConfig.DEFAULT.equals(SidingMufflerConfig.decode("garbage;bad=abc")), "Malformed decodes to default");
+
+        // Round-trip per-sound-ID overrides (e.g. motor0.wav, dooropn.wav, loop.wav)
+        Map<String, Integer> perSound = new LinkedHashMap<>();
+        perSound.put("mtr:abb_sgp_motor0", 20);
+        perSound.put("mtr:abb_sgp_motor1", 100);
+        perSound.put("mtr:abb_sgp_dooropn", 0);
+        perSound.put("mtr:abb_sgp_loop", 35);
+        SidingMufflerConfig custom = new SidingMufflerConfig(
+                true, true, 40, 20, 75, 800, 250, 90, 80, 10, perSound
+        );
+        String encoded = custom.encode();
+        check(!encoded.isEmpty() && encoded.contains("mtr:abb_sgp_motor0@20"),
+                "Per-sound overrides serialize cleanly");
+        SidingMufflerConfig decoded = SidingMufflerConfig.decode(encoded);
+        check(custom.equals(decoded), "Custom per-sound siding muffler config round-trips cleanly");
+
+        // Exact per-sound matching + fallback resolution
+        check(Math.abs(decoded.scaleForOwnSound("mtr:abb_sgp_motor0", SidingMufflerConfig.CATEGORY_MOTOR) - 0.20F) < 1e-5F,
+                "Exact sound ID override matches motor0 at 20%");
+        check(Math.abs(decoded.scaleForOwnSound("mtr:abb_sgp_dooropn", SidingMufflerConfig.CATEGORY_DOOR) - 0.0F) < 1e-5F,
+                "Exact sound ID override disables muffle on dooropn (0%)");
+        check(Math.abs(decoded.scaleForOwnSound("mtr:abb_sgp_loop", SidingMufflerConfig.CATEGORY_RUNNING) - 0.35F) < 1e-5F,
+                "Exact sound ID override matches loop at 35%");
+        check(Math.abs(decoded.scaleForOwnSound("mtr:unlisted_motor", SidingMufflerConfig.CATEGORY_MOTOR) - 1.0F) < 1e-5F,
+                "Unlisted motor sound falls back to 100%");
+        check(Math.abs(decoded.scaleForOwnSound("fangsu:anons_1", SidingMufflerConfig.CATEGORY_CABIN) - 0.10F) < 1e-5F,
+                "Unlisted cabin/script sound falls back to unlistedTrainPercent (10%)");
+        check(Math.abs(decoded.scaleForOtherTrains() - 0.90F) < 1e-5F
+                && Math.abs(decoded.scaleForWorld() - 0.80F) < 1e-5F,
+                "External other-trains and world scales apply cleanly");
+
+        // Clamping out-of-range values & rejecting invalid delimiter tokens
+        SidingMufflerConfig clamped = SidingMufflerConfig.decode(
+                "v2;en=1;act=0;vol=999;trb=-10;dop=200;fms=99999;dms=-100;othp=150;wldp=-5;unlp=250;snd=mtr:abb_sgp_run@999,mtr:abb_sgp_airzero@-50,bad=id@20"
+        );
+        check(clamped.enabled && !clamped.muffleActive, "Per-siding muffler can be explicitly disabled");
+        check(clamped.volume == 100 && clamped.treble == 0 && clamped.doorOpen == 100,
+                "Out-of-range percentages clamp cleanly to [0, 100]");
+        check(clamped.fadeMs == 2500 && clamped.doorFadeMs == 0,
+                "Out-of-range fade times clamp cleanly");
+        check(clamped.otherTrainsPercent == 100 && clamped.worldPercent == 0 && clamped.unlistedTrainPercent == 100,
+                "External percentages clamp cleanly");
+        check(Integer.valueOf(100).equals(clamped.soundOverrides.get("mtr:abb_sgp_run"))
+                && Integer.valueOf(0).equals(clamped.soundOverrides.get("mtr:abb_sgp_airzero"))
+                && clamped.soundOverrides.size() == 2,
+                "Per-sound percentages clamp and malformed delimiter keys are ignored");
+
+        // withEnabled toggle preserves soundOverrides
+        check(custom.withEnabled(false).soundOverrides.equals(perSound)
+                && custom.withEnabled(false).withEnabled(true).equals(custom),
+                "Toggling enabled preserves configured per-sound overrides");
+    }
+
+    private static void testDivertedVehiclePersistence() {
+        Data d = new Data() {};
+        Position p0 = new Position(0, 64, 0);
+        Position p1 = new Position(20, 64, 0);
+        Position p2 = new Position(50, 64, 10);
+        Rail r1 = Rail.newRail(p0, Angle.E, p1, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail r2 = Rail.newPlatformRail(p1, Angle.E, p2, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList<>(), TransportMode.TRAIN);
+        d.rails.add(r1);
+        d.rails.add(r2);
+        d.sync();
+
+        ObjectArrayList<PathData> path = new ObjectArrayList<>();
+        path.add(new PathData(r1, 0L, 0L, 0, 0.0, 20.0, p0, Angle.E, p1, Angle.W));
+        path.add(new PathData(r2, 999L, 5000L, 1, 20.0, 52.0, p1, Angle.E, p2, Angle.W));
+
+        JsonObject json = new JsonObject();
+        DivertedVehicleState.writeEntry(new JsonWriter(json), 123456789L, 1L, 2L, 52.0, path);
+
+        DivertedVehicleState restored = DivertedVehicleState.readEntry(new JsonReader(json));
+        check(restored != null, "DivertedVehicleState reads back from serialized entry");
+        check(restored.vehicleId == 123456789L && restored.repeatIndex1 == 1L && restored.repeatIndex2 == 2L
+                && Math.abs(restored.totalDistance - 52.0) < 1e-6,
+                "DivertedVehicleState preserves vehicleId, repeat indices, and totalDistance");
+        check(restored.path.size() == 2 && restored.path.get(1).getSavedRailBaseId() == 999L
+                && restored.path.get(1).getDwellTime() == 5000L,
+                "DivertedVehicleState preserves alternate platform PathData segments");
+        check(restored.resolveAndValidate(d, TransportMode.TRAIN),
+                "DivertedVehicleState resolves live Rail references when tracks exist");
+        check(restored.path.get(0).getRail() != null && restored.path.get(1).getRail() != null,
+                "Resolved PathData segments carry non-null Rail instances");
+
+        // Deleting a rail from the world causes validation to fail safely instead of crashing
+        Data emptyData = new Data() {};
+        DivertedVehicleState missing = DivertedVehicleState.readEntry(new JsonReader(json));
+        check(missing != null && !missing.resolveAndValidate(emptyData, TransportMode.TRAIN),
+                "DivertedVehicleState safely rejects restored path when rails were removed");
     }
 
     private static void check(boolean ok, String description) {

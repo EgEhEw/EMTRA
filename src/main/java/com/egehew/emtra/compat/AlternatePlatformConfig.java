@@ -38,6 +38,10 @@ public final class AlternatePlatformConfig {
 		return Magic.PRESENT;
 	}
 
+	public static boolean isMagicConfigButtonPresent() {
+		return Magic.CONFIG_BUTTON_PRESENT;
+	}
+
 	public static Provider getActiveProvider() {
 		return isMagicPresent() ? STARTUP_PROVIDER : Provider.EMTRA;
 	}
@@ -125,11 +129,12 @@ public final class AlternatePlatformConfig {
 	}
 
 	private static final class Magic {
-		private static final boolean PRESENT = detect();
+		private static final boolean PRESENT = detect("org/justnoone/jme/rail/AlternativePlatformRegistry.class");
+		private static final boolean CONFIG_BUTTON_PRESENT = detect("org/justnoone/jme/mixin/ConfigScreenMagicSettingsButtonMixin.class");
 
-		private static boolean detect() {
+		private static boolean detect(String resourcePath) {
 			// Checking the resource also works through Connector and avoids loading MTR during mixin discovery.
-			try (InputStream stream = MixinService.getService().getResourceAsStream("org/justnoone/jme/rail/AlternativePlatformRegistry.class")) {
+			try (InputStream stream = MixinService.getService().getResourceAsStream(resourcePath)) {
 				return stream != null;
 			} catch (IOException exception) {
 				throw new IllegalStateException("Could not check for MAGIC MTR", exception);

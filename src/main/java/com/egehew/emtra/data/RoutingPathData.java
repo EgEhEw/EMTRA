@@ -68,6 +68,41 @@ public final class RoutingPathData {
 	}
 
 	/**
+	 * Finds the index {@code closeIndex} inside {@code [mergeCurrentIndex .. divCurrentIndex - 1]} at which a
+	 * wrap-around repeating loop can cleanly close ({@code newRepeatIndex1 = closeIndex + 1}) so that:
+	 * <ol>
+	 *   <li>{@code currentPath[closeIndex]} has {@code dwellTime > 0} — preventing MTR's {@code setNextStoppingIndex()}
+	 *       from inserting a phantom stop at a mid-track switch ({@code totalDistance}) with {@code dwellTime == 0}.</li>
+	 *   <li>The shared track suffix {@code currentPath[mergeCurrentIndex .. closeIndex]} is at least
+	 *       {@code minSharedLength} (the full vehicle length) whenever possible — guaranteeing that every car of the
+	 *       train sits on identical physical rails immediately before {@code newRepeatIndex2} and immediately before
+	 *       {@code newRepeatIndex1}, eliminating sideways car teleports on loop wrap.</li>
+	 * </ol>
+	 * Returns {@code -1} if no dwell stop exists inside {@code [mergeCurrentIndex .. divCurrentIndex - 1]}.
+	 */
+	public static int findWrapCloseIndex(List<PathData> currentPath, int mergeCurrentIndex, int divCurrentIndex, double minSharedLength) {
+		final int limit = Math.min(divCurrentIndex - 1, currentPath.size() - 1);
+		if (mergeCurrentIndex < 0 || mergeCurrentIndex > limit) {
+			return -1;
+		}
+		double sharedLength = 0.0D;
+		int firstDwellIndex = -1;
+		for (int i = mergeCurrentIndex; i <= limit; i++) {
+			final PathData pd = currentPath.get(i);
+			sharedLength += pd.getRailLength();
+			if (pd.getDwellTime() > 0) {
+				if (firstDwellIndex < 0) {
+					firstDwellIndex = i;
+				}
+				if (sharedLength >= minSharedLength) {
+					return i;
+				}
+			}
+		}
+		return firstDwellIndex;
+	}
+
+	/**
 	 * Splices {@code altPath[divAltIndex..mergeAltIndex)} into {@code currentPath} starting at {@code divCurrentIndex},
 	 * preserving MTR's {@code Double.MAX_VALUE} repeating sentinel and keeping wrap-around loops bounded to a single lap
 	 * (never duplicating the route on each lap).
@@ -83,6 +118,26 @@ public final class RoutingPathData {
 			boolean isWrapAroundMerge,
 			long oldRepeat1,
 			long oldRepeat2,
+			Data data
+	) {
+		return spliceAlternatePath(
+				currentPath, altPath, divCurrentIndex, divAltIndex, altPlatformStartIndex,
+				mergeCurrentIndex, mergeAltIndex, isWrapAroundMerge, oldRepeat1, oldRepeat2, 0.0D, data
+		);
+	}
+
+	public static SpliceResult spliceAlternatePath(
+			List<PathData> currentPath,
+			List<PathData> altPath,
+			int divCurrentIndex,
+			int divAltIndex,
+			int altPlatformStartIndex,
+			int mergeCurrentIndex,
+			int mergeAltIndex,
+			boolean isWrapAroundMerge,
+			long oldRepeat1,
+			long oldRepeat2,
+			double minSharedWrapLength,
 			Data data
 	) {
 		final ObjectArrayList<PathData> newPath = new ObjectArrayList<>();
@@ -105,10 +160,22 @@ public final class RoutingPathData {
 		final double newTotalDistance;
 
 		if (isWrapAroundMerge) {
-			// mergeCurrentIndex lies strictly inside [oldRepeat1 .. divCurrentIndex - 1], which is ALREADY
-			// present at the exact same index in newPath. Closing the loop directly back to mergeCurrentIndex
-			// keeps path length and totalDistance bounded to 1 lap instead of duplicating the whole route!
-			newRepeatIndex1 = mergeCurrentIndex;
+			// Extend the wrapped tail along shared rails [mergeCurrentIndex .. closeIndex] to a scheduled dwell stop
+			// with at least minSharedWrapLength (totalVehicleLength) of identical shared track so MTR neither stops
+			// at the switch nor teleports trailing cars sideways when wrapping from repeatIndex2 back to repeatIndex1.
+			final int closeIndex = findWrapCloseIndex(currentPath, mergeCurrentIndex, divCurrentIndex, Math.max(0.0D, minSharedWrapLength));
+			if (closeIndex >= mergeCurrentIndex) {
+				for (int i = mergeCurrentIndex; i <= closeIndex; i++) {
+					final PathData orig = currentPath.get(i);
+					final double start = currentDist;
+					final double end = start + orig.getRailLength();
+					newPath.add(new PathData(orig, start, end));
+					currentDist = end;
+				}
+				newRepeatIndex1 = closeIndex + 1;
+			} else {
+				newRepeatIndex1 = mergeCurrentIndex;
+			}
 			newRepeatIndex2 = newPath.size();
 			newTotalDistance = currentDist;
 			if (oldRepeat2 > 0) {
@@ -151,12 +218,16 @@ public final class RoutingPathData {
 	}
 
 	/**
-	 * Auto-heals a repeating vehicle whose {@code railProgress} was persisted beyond {@code totalDistance}
+	 * Auto-heals a repeating vehicle whose {@code railProgress} was persisted strictly beyond {@code totalDistance}
 	 * (e.g. from an earlier wrap-around bloated path) by wrapping it back into {@code [repeat1Start, totalDistance)}.
+	 *
+	 * <p>Note: {@code railProgress == totalDistance} is a 100% normal vanilla MTR state while a repeating train is
+	 * dwelling / reversing at the last platform before {@code simulateStopped} wraps it to {@code repeatIndex1},
+	 * so this only fires when {@code railProgress > totalDistance + 1.0}.
 	 * Returns {@code -1.0} if no repair is needed.
 	 */
 	public static double wrapCorruptedProgress(List<PathData> path, double railProgress, long repeatIndex1, long repeatIndex2, double totalDistance) {
-		if (repeatIndex2 <= 0 || repeatIndex1 < 0 || repeatIndex1 >= path.size() || railProgress < totalDistance) {
+		if (repeatIndex2 <= 0 || repeatIndex1 < 0 || repeatIndex1 >= path.size() || railProgress <= totalDistance + 1.0D) {
 			return -1.0D;
 		}
 		final double repeatStart = path.get((int) repeatIndex1).getStartDistance();

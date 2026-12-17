@@ -11,6 +11,21 @@ public interface VehicleResourceSchemaAccessor {
 	@Accessor(value = "id", remap = false)
 	String emtra$id();
 
+	@Accessor(value = "name", remap = false)
+	String emtra$name();
+
+	@Accessor(value = "bveSoundBaseResource", remap = false)
+	String emtra$bveSoundBaseResource();
+
+	@Accessor(value = "legacySpeedSoundBaseResource", remap = false)
+	String emtra$legacySpeedSoundBaseResource();
+
+	@Accessor(value = "legacySpeedSoundCount", remap = false)
+	long emtra$legacySpeedSoundCount();
+
+	@Accessor(value = "legacyDoorSoundBaseResource", remap = false)
+	String emtra$legacyDoorSoundBaseResource();
+
 	@Accessor(value = "bogie1Models", remap = false)
 	ObjectArrayList<VehicleModel> emtra$bogie1Models();
 
