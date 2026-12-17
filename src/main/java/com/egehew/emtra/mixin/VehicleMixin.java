@@ -7,6 +7,8 @@ import com.egehew.emtra.duck.IDepotAlternatePaths;
 import com.egehew.emtra.duck.ISidingVehicles;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.duck.IVehicleExtraData;
+import com.egehew.emtra.signal.EmtraSignals;
+import com.egehew.emtra.signal.SignalConfig;
 import org.mtr.core.Main;
 import org.mtr.core.data.*;
 import org.mtr.core.generated.data.VehicleSchema;
@@ -195,6 +197,10 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			boolean checkSignals,
 			boolean isOccupied
 	) {
+		if (SignalConfig.isCreateSignalsEnabled()) {
+			stoppingCooldown = 0;
+			return railBlockedDistance(currentIndex, railProgress, checkDistance, vehiclePositions, checkSignals, isOccupied);
+		}
 		final double pathStoppingPoint = getPathStoppingPoint();
 		final int stopIndex = (int) nextStoppingIndexAto;
 		final PathData stoppingPathData = (vehicleExtraData != null && stopIndex >= 0 && stopIndex < vehicleExtraData.immutablePath.size())
@@ -237,7 +243,7 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 	private void emtra$onSimulateMoving(long millisElapsed, @Nullable ObjectArrayList<Object2ObjectAVLTreeMap<Position, Object2ObjectAVLTreeMap<Position, VehiclePosition>>> vehiclePositions, int currentIndex, CallbackInfo ci) {
 		emtra$checkAlternatePlatformDiversion(currentIndex, vehiclePositions);
 
-		if (stoppingCooldown > 0) {
+		if (!SignalConfig.isCreateSignalsEnabled() && stoppingCooldown > 0) {
 			final double pathStoppingPoint = getPathStoppingPoint();
 			final int stopIndex = (int) nextStoppingIndexAto;
 			final PathData stoppingPathData = (vehicleExtraData != null && stopIndex >= 0 && stopIndex < vehicleExtraData.immutablePath.size())
@@ -534,6 +540,7 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			MagicMtrCompat.alignTimetable((Vehicle) (Object) this, oldPath, vehicleExtraData.immutablePath, divCurrentIndex);
 			setNextStoppingIndex();
 			stoppingCooldown = 0;
+			EmtraSignals.clearVehicleReservations(data, id);
 			emtra$lastDiversionTime = System.currentTimeMillis();
 			Main.LOGGER.info("Vehicle {} diverted to alternate platform {} at stop {}", id, altPath.alternatePlatformId, altPath.stopIndex);
 			break;

@@ -7,15 +7,24 @@
   "mixinPriority": 900,
   "mixins": [
     "ArrivalsRequestCompatMixin",
+    "BlockSignalBaseMixin",
+    "BlockSignalBaseUseMixin",
+    "ItemBrushSignalMixin",
+    "DataSyncSignalMixin",
     "DepotMixin",
     "DepotSchemaMixin",
+    "RailSignalMixin",
     "RoutePlatformDataMixin",
     "RoutePlatformDataSchemaMixin",
     "SidingMixin",
     "SidingPathFinderAccessor",
+    "SidingSignalMixin",
+    "SimulatorSignalMixin",
     "VehicleExtraDataMixin",
     "VehicleExtraDataSchemaMixin",
-    "VehicleMixin"
+    "VehicleExtraDataSignalMixin",
+    "VehicleMixin",
+    "VehicleSignalMixin"
   ],
   "client": [
     "DashboardScreenMixin"

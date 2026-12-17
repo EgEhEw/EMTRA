@@ -31,8 +31,12 @@ public final class EmtraMixinPlugin implements IMixinConfigPlugin {
 		return switch (mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1)) {
 			case "DashboardScreenMixin" -> !magicPresent;
 			case "ArrivalsRequestCompatMixin" -> magicPresent && emtraRouting;
-			// Preserve saved EMTRA route choices and depot data across provider changes.
-			case "DepotMixin", "DepotSchemaMixin", "RoutePlatformDataSchemaMixin" -> true;
+			// Preserve saved EMTRA route choices and depot data across provider changes,
+			// and keep Create-style signalling active regardless of alternate platform provider.
+			case "DepotMixin", "DepotSchemaMixin", "RoutePlatformDataSchemaMixin",
+					"RailSignalMixin", "DataSyncSignalMixin", "SimulatorSignalMixin",
+					"SidingSignalMixin", "VehicleSignalMixin", "VehicleExtraDataSignalMixin",
+					"BlockSignalBaseMixin", "BlockSignalBaseUseMixin", "ItemBrushSignalMixin" -> true;
 			default -> emtraRouting;
 		};
 	}

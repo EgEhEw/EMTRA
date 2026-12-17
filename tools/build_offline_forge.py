@@ -55,6 +55,8 @@ classpath = [
     cached('org.lwjgl', 'lwjgl-openal', '3.3.1', any_version=True),
     cached('net.minecraftforge', 'fmlloader', f'{mc}-{forge}'),
     cached('org.joml', 'joml', '1.10.5'),
+    cached('com.mojang', 'brigadier', '1.1.8', any_version=True),
+    cached('com.mojang', 'authlib', '4.0.43', any_version=True),
 ]
 for path in classpath:
     if not path.is_file():

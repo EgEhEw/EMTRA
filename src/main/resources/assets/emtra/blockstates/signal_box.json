@@ -1,0 +1,12 @@
+{
+  "variants": {
+    "facing=south,chain=false": { "model": "emtra:block/signal_box", "y": 0 },
+    "facing=west,chain=false":  { "model": "emtra:block/signal_box", "y": 90 },
+    "facing=north,chain=false": { "model": "emtra:block/signal_box", "y": 180 },
+    "facing=east,chain=false":  { "model": "emtra:block/signal_box", "y": 270 },
+    "facing=south,chain=true":  { "model": "emtra:block/signal_box_chain", "y": 0 },
+    "facing=west,chain=true":   { "model": "emtra:block/signal_box_chain", "y": 90 },
+    "facing=north,chain=true":  { "model": "emtra:block/signal_box_chain", "y": 180 },
+    "facing=east,chain=true":   { "model": "emtra:block/signal_box_chain", "y": 270 }
+  }
+}

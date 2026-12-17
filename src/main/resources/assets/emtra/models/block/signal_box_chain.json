@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:block/cube_bottom_top",
+  "textures": {
+    "top": "emtra:block/signal_box_chain_top",
+    "bottom": "emtra:block/signal_box_chain_top",
+    "side": "emtra:block/signal_box_chain_side"
+  }
+}

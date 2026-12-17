@@ -6,6 +6,14 @@ import com.egehew.emtra.data.ArrivalRouting;
 import com.egehew.emtra.data.RoutingPathData;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.render.PidsTextPatch;
+import com.egehew.emtra.signal.EmtraSignalNetwork;
+import com.egehew.emtra.signal.EmtraSignals;
+import com.egehew.emtra.signal.SignalBoundary;
+import com.egehew.emtra.signal.SignalConfig;
+import com.egehew.emtra.signal.SignalGroup;
+import com.egehew.emtra.signal.SignalModelIds;
+import com.egehew.emtra.signal.SignalState;
+import com.egehew.emtra.signal.SignalType;
 import org.mtr.core.data.*;
 import org.mtr.core.serializer.JsonReader;
 import org.mtr.core.serializer.JsonWriter;
@@ -39,6 +47,7 @@ public final class RegressionChecks {
         testProviderConfig();
         testMixinTargets();
         testPidsTextBatch();
+        testCreateSignalling();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -160,6 +169,323 @@ public final class RegressionChecks {
         AlternatePlatformConfig.setConfiguredProvider(Provider.MAGIC);
         check(AlternatePlatformConfig.getConfiguredProvider() == Provider.MAGIC, "Select only one provider in the config");
         check(Files.readString(config).contains("alternatePlatformSystem=MAGIC"), "Persist the new provider for the next launch");
+        check(SignalConfig.isCreateSignalsEnabled(), "Create-style signals enabled by default");
+        SignalConfig.setCreateSignalsEnabled(false);
+        check(!SignalConfig.isCreateSignalsEnabled(), "Toggle Create-style signals off live");
+        String afterToggle = Files.readString(config);
+        check(afterToggle.contains("createStyleSignals=false") && afterToggle.contains("alternatePlatformSystem=MAGIC"),
+                "Toggling signals preserves alternatePlatformSystem");
+        SignalConfig.setCreateSignalsEnabled(true);
+        check(SignalConfig.isCreateSignalsEnabled(), "Toggle Create-style signals back on live");
+    }
+
+    private static Rail straightRail(Position a, Position b) {
+        var angles = Rail.getAngles(a, 0, b, 0);
+        return Rail.newRail(a, angles.left(), b, angles.right(), Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, true, false, true, TransportMode.TRAIN);
+    }
+
+    private static Rail straightRailZ(Position a, Position b) {
+        var angles = Rail.getAngles(a, 90, b, 90);
+        return Rail.newRail(a, angles.left(), b, angles.right(), Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, true, false, true, TransportMode.TRAIN);
+    }
+
+    private static Vehicle signalVehicle(Data railData, long id, double length, List<Rail> rails, List<Position> nodes) {
+        ObjectArrayList<PathData> path = new ObjectArrayList<>();
+        double dist = 0;
+        for (int i = 0; i < rails.size(); i++) {
+            Rail r = rails.get(i);
+            Position start = nodes.get(i);
+            Position end = nodes.get(i + 1);
+            double rLen = r.railMath.getLength();
+            path.add(new PathData(r, 0, 0, 0, dist, dist + rLen, start, r.getStartAngle(start), end, r.getStartAngle(end)));
+            dist += rLen;
+        }
+        JsonObject root = new JsonObject();
+        JsonArray pathArr = new JsonArray();
+        for (PathData pd : path) {
+            JsonObject pdObj = new JsonObject();
+            pd.serializeData(new JsonWriter(pdObj));
+            pathArr.add(pdObj);
+        }
+        root.add("path", pathArr);
+        JsonArray cars = new JsonArray();
+        JsonObject car = new JsonObject();
+        car.addProperty("length", length);
+        cars.add(car);
+        root.add("vehicleCars", cars);
+        root.addProperty("totalVehicleLength", length);
+        root.addProperty("totalDistance", dist);
+        root.addProperty("deceleration", 0.00001);
+        root.addProperty("acceleration", 0.00001);
+        VehicleExtraData extra = new VehicleExtraData(new JsonReader(root));
+        PathData.writePathCache(extra.immutablePath, railData, TransportMode.TRAIN);
+        return new SignalTestVehicle(id, extra);
+    }
+
+    private static void testCreateSignalling() throws Exception {
+        // 1. Mid-rail splitting: single 30-block rail with TWO signals in the middle (at 10m and 20m) -> 3 distinct blocks!
+        Data d1 = new Data() {};
+        Position p0 = new Position(0, 64, 0), p30 = new Position(30, 64, 0);
+        Rail longRail = straightRail(p0, p30);
+        d1.rails.add(longRail);
+        d1.sync();
+
+        Path saveFile = Path.of("emtra_signals_test.json");
+        EmtraSignalNetwork net1 = new EmtraSignalNetwork(saveFile);
+        SignalBoundary b1 = net1.upsertSignalBox(1001L, p0, p30, 10.0, true, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary b2 = net1.upsertSignalBox(1002L, p0, p30, 20.0, true, SignalType.ENTRY_SIGNAL, false);
+        // Place opposite-direction box within MERGE_DISTANCE of b1 -> merges into dual signal!
+        SignalBoundary b1Dual = net1.upsertSignalBox(1003L, p0, p30, 10.3, false, SignalType.ENTRY_SIGNAL, false);
+        check(b1 == b1Dual && b1.isDual(), "Opposite signal within 0.6m merges into dual boundary");
+
+        net1.rebuildGroups(d1);
+        check(net1.getGroupCount() == 3, "Single rail with 2 mid-rail signals splits into 3 distinct blocks");
+        UUID gLeft = net1.getGroupAt(longRail.getHexId(), 5.0);
+        UUID gMid = net1.getGroupAt(longRail.getHexId(), 15.0);
+        UUID gRight = net1.getGroupAt(longRail.getHexId(), 25.0);
+        check(gLeft != null && gMid != null && gRight != null
+                && !gLeft.equals(gMid) && !gMid.equals(gRight) && !gLeft.equals(gRight),
+                "Mid-rail sub-segments map to 3 separate groups");
+        check(net1.getGroup(gLeft).color != net1.getGroup(gMid).color
+                && net1.getGroup(gMid).color != net1.getGroup(gRight).color,
+                "Adjacent signal blocks receive distinct visualizer colors");
+
+        // Persistence round-trip (including default NONE + arbitrary community pack model IDs per side!)
+        check(SignalModelIds.isNone(b1.getModelId(true)) && SignalModelIds.isNone(b1.getModelId(false)),
+                "Default track signal model is empty (None)");
+        net1.updateSignalBoxSettings(1001L, SignalType.ENTRY_SIGNAL, "community_pack:eurobalise");
+        net1.updateSignalBoxSettings(1003L, SignalType.CROSS_SIGNAL, "tcdd:pzb_magnet");
+        net1.saveIfDirty(true);
+        EmtraSignalNetwork reloaded = new EmtraSignalNetwork(saveFile);
+        reloaded.load();
+        SignalBoundary reloadedB1 = reloaded.getBoundaryForBox(1003L);
+        check(reloaded.getBoundaryCount() == 2 && reloadedB1.isDual()
+                && "community_pack:eurobalise".equals(reloadedB1.getModelId(true))
+                && "tcdd:pzb_magnet".equals(reloadedB1.getModelId(false))
+                && SignalModelIds.isNone(reloaded.getBoundaryForBox(1002L).getModelId(true)),
+                "Signal boundaries and custom community model IDs persist and reload cleanly from JSON");
+
+        // 2. Create Chain (CROSS_SIGNAL) junction test:
+        //    Approach (0->20) --[CROSS C @ 18m]--> Junction (20->40, splits to A and B):
+        //      Branch A: (20,64,0) -> (40,64,0) -> [ENTRY A @ 2m on A2] -> (60,64,0)
+        //      Branch B: (20,64,0) -> (40,64,10) -> [ENTRY B @ 2m on B2] -> (60,64,10)
+        Data d2 = new Data() {};
+        Position n0 = new Position(0, 64, 0), n20 = new Position(20, 64, 0);
+        Position n40a = new Position(40, 64, 0), n60a = new Position(60, 64, 0);
+        Position n40b = new Position(40, 64, 10), n60b = new Position(60, 64, 10);
+        Rail rApp = straightRail(n0, n20);
+        Rail rJA = straightRail(n20, n40a);
+        Rail rA = straightRail(n40a, n60a);
+        var bAngles = Rail.getAngles(n20, 0, n40b, 0);
+        Rail rJB = Rail.newRail(n20, bAngles.left(), n40b, bAngles.right(), Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, true, false, true, TransportMode.TRAIN);
+        Rail rB = straightRail(n40b, n60b);
+        d2.rails.add(rApp); d2.rails.add(rJA); d2.rails.add(rA); d2.rails.add(rJB); d2.rails.add(rB);
+        d2.sync();
+
+        EmtraSignalNetwork net2 = new EmtraSignalNetwork(null);
+        SignalBoundary sigC = net2.upsertSignalBox(2001L, n0, n20, 18.0, true, SignalType.CROSS_SIGNAL, false);
+        SignalBoundary sigA = net2.upsertSignalBox(2002L, n40a, n60a, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary sigB = net2.upsertSignalBox(2003L, n40b, n60b, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+
+        Vehicle trainOnA = signalVehicle(d2, 101L, 8.0, List.of(rApp, rJA, rA), List.of(n0, n20, n40a, n60a));
+        Vehicle trainOnB = signalVehicle(d2, 102L, 8.0, List.of(rApp, rJB, rB), List.of(n0, n20, n40b, n60b));
+        Vehicle approachingA = signalVehicle(d2, 201L, 8.0, List.of(rApp, rJA, rA), List.of(n0, n20, n40a, n60a));
+        Vehicle approachingB = signalVehicle(d2, 202L, 8.0, List.of(rApp, rJB, rB), List.of(n0, n20, n40b, n60b));
+
+        // Case 2a: All empty -> sigA GREEN, sigB GREEN, sigC (CROSS) GREEN!
+        net2.beginTickExplicit(d2, List.of(), v -> 0.0);
+        net2.endTick(d2);
+        check(sigA.getState(true) == SignalState.GREEN && sigB.getState(true) == SignalState.GREEN
+                && sigC.getState(true) == SignalState.GREEN,
+                "Chain signal is GREEN when all exit blocks are free");
+
+        // Case 2b: Branch A occupied, Branch B free -> sigA RED, sigB GREEN, sigC (CROSS) YELLOW!
+        double progressInA = rApp.railMath.getLength() + rJA.railMath.getLength() + 12.0;
+        net2.beginTickExplicit(d2, List.of(trainOnA), v -> progressInA);
+        net2.endTick(d2);
+        check(sigA.getState(true) == SignalState.RED && sigB.getState(true) == SignalState.GREEN
+                && sigC.getState(true) == SignalState.YELLOW,
+                "Chain signal turns YELLOW when one exit is RED and another is GREEN (exact Create logic)");
+
+        // Train heading to occupied Branch A MUST stop BEFORE Chain Signal C (at 18.0 - 0.5 = 17.5 -> dist 7.5 from 10.0)!
+        double stopA = net2.scout(approachingA, 10.0, 15.0, 100.0, true, false);
+        check(stopA >= 0.0 && Math.abs(stopA - 7.5) < 0.05,
+                "Train routed to blocked exit stops before Chain Signal instead of entering junction (got " + stopA + ")");
+
+        // Train heading to FREE Branch B clears Chain Signal C and reserves BOTH junction and Branch B!
+        double stopB = net2.scout(approachingB, 10.0, 15.0, 100.0, true, false);
+        check(stopB < 0.0, "Train routed to clear exit passes YELLOW Chain Signal");
+        net2.endTick(d2);
+        check(sigC.getState(true) == SignalState.YELLOW && sigB.getState(true) == SignalState.GREEN,
+                "Reserving chain keeps own signals clear while locking junction");
+
+        // Case 2c: Both Branch A and Branch B occupied -> sigC (CROSS) RED!
+        double progressInB = rApp.railMath.getLength() + rJB.railMath.getLength() + 12.0;
+        net2.clearAllReservations();
+        net2.beginTickExplicit(d2, List.of(trainOnA, trainOnB), v -> v == trainOnA ? progressInA : progressInB);
+        net2.endTick(d2);
+        check(sigA.getState(true) == SignalState.RED && sigB.getState(true) == SignalState.RED
+                && sigC.getState(true) == SignalState.RED,
+                "Chain signal turns RED when ALL exit blocks are blocked");
+
+        // Case 2d: Redstone forcedRed on sigB -> sigB RED!
+        net2.setSignalBoxPower(2003L, true);
+        net2.beginTickExplicit(d2, List.of(), v -> 0.0);
+        net2.endTick(d2);
+        check(sigB.getState(true) == SignalState.RED && sigC.getState(true) == SignalState.YELLOW,
+                "Redstone forcedRed turns ENTRY signal RED and upstream CHAIN signal YELLOW");
+
+        // 3. Geometric diamond crossing (no shared node) shares occupancy & color!
+        Data d3 = new Data() {};
+        Position h1 = new Position(0, 64, 10), h2 = new Position(20, 64, 10);
+        Position v1 = new Position(10, 64, 0), v2 = new Position(10, 64, 20);
+        Rail rH = straightRail(h1, h2);
+        Rail rV = straightRailZ(v1, v2);
+        d3.rails.add(rH); d3.rails.add(rV);
+        d3.sync();
+        EmtraSignalNetwork net3 = new EmtraSignalNetwork(null);
+        SignalBoundary sH = net3.upsertSignalBox(3001L, h1, h2, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary sV = net3.upsertSignalBox(3002L, v1, v2, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+        net3.rebuildGroups(d3);
+        SignalGroup gH = net3.getGroup(sH.getGroup(true));
+        SignalGroup gV = net3.getGroup(sV.getGroup(true));
+        check(gH != null && gV != null && gH.intersectingResolved.contains(gV) && gH.color == gV.color,
+                "Diamond rail crossing links intersecting signal groups and matches their color");
+        Vehicle crossTrain = signalVehicle(d3, 301L, 6.0, List.of(rH), List.of(h1, h2));
+        net3.beginTickExplicit(d3, List.of(crossTrain), v -> 14.0);
+        net3.endTick(d3);
+        check(sH.getState(true) == SignalState.RED && sV.getState(true) == SignalState.RED,
+                "Train on horizontal diamond crossing turns vertical crossing signal RED too");
+
+        // 4. Chain signal turns YELLOW even if a platform boundary only has a box facing OUT of the platform!
+        EmtraSignalNetwork net4 = new EmtraSignalNetwork(null);
+        SignalBoundary sigC4 = net4.upsertSignalBox(4001L, n0, n20, 18.0, true, SignalType.CROSS_SIGNAL, false);
+        // Platform A boundary ONLY has a box pointing OUT (forward=false), Platform B has normal entry box.
+        net4.upsertSignalBox(4002L, n40a, n60a, 2.0, false, SignalType.ENTRY_SIGNAL, false);
+        net4.upsertSignalBox(4003L, n40b, n60b, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+        net4.beginTickExplicit(d2, List.of(trainOnA), v -> progressInA);
+        net4.endTick(d2);
+        check(sigC4.getState(true) == SignalState.YELLOW,
+                "Chain signal turns YELLOW when one platform is occupied even with exit-only platform box");
+
+        // 5. Reservation distance cap: train 35m before GREEN entry signal does NOT reserve/flip opposing signal early,
+        //    yet STILL stops smoothly for a RED signal 35m ahead!
+        Data d5 = new Data() {};
+        Position q0 = new Position(0, 64, 0), q60 = new Position(60, 64, 0);
+        Rail rLong = straightRail(q0, q60);
+        d5.rails.add(rLong);
+        d5.sync();
+        EmtraSignalNetwork net5 = new EmtraSignalNetwork(null);
+        SignalBoundary midSig = net5.upsertSignalBox(5001L, q0, q60, 45.0, true, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary oppSig = net5.upsertSignalBox(5002L, q0, q60, 45.2, false, SignalType.ENTRY_SIGNAL, false);
+        Vehicle fastTrain = signalVehicle(d5, 501L, 8.0, List.of(rLong), List.of(q0, q60));
+        net5.beginTickExplicit(d5, List.of(fastTrain), v -> 10.0);
+        double farGreen = net5.scout(fastTrain, 10.0, 50.0, 60.0, true, false);
+        net5.endTick(d5);
+        SignalGroup aheadGroup = net5.getGroup(midSig.getGroup(true));
+        check(farGreen < 0.0 && net5.getActiveReservationCount() == 0
+                && aheadGroup != null && !aheadGroup.isAnyReserved()
+                && midSig.getState(true) == SignalState.GREEN && oppSig.getState(false) == SignalState.RED,
+                "Fast train 35m before GREEN signal does not prematurely reserve the ahead block");
+        // Forced red 35m ahead MUST still be seen within braking distance so train brakes smoothly!
+        net5.setSignalBoxPower(5001L, true);
+        double farRed = net5.scout(fastTrain, 10.0, 50.0, 60.0, true, false);
+        check(farRed >= 0.0 && Math.abs(farRed - 34.5) < 0.05,
+                "Fast train still brakes cleanly for RED signal 35m ahead (got " + farRed + ")");
+        // When close (4m away) from GREEN signal, it DOES reserve smoothly right before crossing!
+        net5.setSignalBoxPower(5001L, false);
+        double nearGreen = net5.scout(fastTrain, 41.0, 15.0, 60.0, true, false);
+        check(nearGreen < 0.0 && net5.getActiveReservationCount() == 1,
+                "Train right before GREEN signal (4m) reserves block cleanly before crossing");
+
+        // 6. Vanilla MTR signal conflict protection system:
+        //    When a save has vanilla MTR signal colors on any rail and no world decision yet,
+        //    needsConflictPrompt() is true and EMTRA safely defers to vanilla MTR until the player decides.
+        EmtraSignals.resetWorldState();
+        Path worldRoot = Path.of("emtra_protection_world");
+        org.mtr.core.simulation.Simulator testSim = new org.mtr.core.simulation.Simulator(
+                "overworld", new String[]{"overworld"}, worldRoot, false
+        );
+        Rail mtrSignaledRail = straightRail(new Position(0, 64, 0), new Position(20, 64, 0));
+        org.mtr.core.data.SignalModification mod = new org.mtr.core.data.SignalModification(
+                new Position(0, 64, 0), new Position(20, 64, 0), false
+        );
+        mod.putColorToAdd(0xFF0000);
+        mtrSignaledRail.applyModification(mod);
+        testSim.rails.add(mtrSignaledRail);
+        testSim.sync();
+        EmtraSignals.onSimulatorCreated(testSim, worldRoot, worldRoot.resolve("overworld"));
+        check(EmtraSignals.getTotalMtrSignaledRailCount() == 1 && EmtraSignals.needsConflictPrompt(),
+                "Protection system detects vanilla MTR signaled rails and triggers conflict prompt");
+        check(!EmtraSignals.isEffectiveCreateSignalsEnabled(true),
+                "While conflict prompt is undecided, vanilla MTR signals remain safely active");
+        EmtraSignals.setWorldSignalMode(EmtraSignals.WorldSignalMode.EMTRA);
+        check(!EmtraSignals.needsConflictPrompt() && EmtraSignals.isEffectiveCreateSignalsEnabled(false),
+                "Choosing EMTRA in conflict prompt enables EMTRA signals and clears prompt");
+        // Simulate reloading the same world: saved choice persists!
+        EmtraSignals.onSimulatorStopped(testSim);
+        EmtraSignals.onSimulatorCreated(testSim, worldRoot, worldRoot.resolve("overworld"));
+        check(EmtraSignals.getWorldSignalMode() == EmtraSignals.WorldSignalMode.EMTRA && !EmtraSignals.needsConflictPrompt(),
+                "World signal decision persists cleanly across world reload");
+        EmtraSignals.resetWorldState();
+
+        // 7. Create-faithful pass-through on opposite-direction one-way boundaries & zero phantom reservations:
+        //    Layout: n0->n20 --[CROSS C7 @18m]--> splits into:
+        //      Branch A: rJA has staggered opposite-direction box oppA (@10m, facing BACKWARD only!) -> [ENTRY A7 @2m on rA]
+        //      Branch B: rJB -> [ENTRY B7 @2m on rB]
+        EmtraSignalNetwork net7 = new EmtraSignalNetwork(null);
+        SignalBoundary sigC7 = net7.upsertSignalBox(7001L, n0, n20, 18.0, true, SignalType.CROSS_SIGNAL, false);
+        SignalBoundary oppA = net7.upsertSignalBox(7002L, n20, n40a, 10.0, false, SignalType.CROSS_SIGNAL, false);
+        SignalBoundary sigA7 = net7.upsertSignalBox(7003L, n40a, n60a, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary sigB7 = net7.upsertSignalBox(7004L, n40b, n60b, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+
+        // 7a. Branch A occupied past sigA7 (beyond opposite-direction oppA!), Branch B free -> sigC7 MUST be YELLOW!
+        net7.beginTickExplicit(d2, List.of(trainOnA), v -> progressInA);
+        net7.endTick(d2);
+        check(sigA7.getState(true) == SignalState.RED && sigB7.getState(true) == SignalState.GREEN
+                && sigC7.getState(true) == SignalState.YELLOW,
+                "Chain signal walks through back-facing one-way boundary to see downstream RED exit (YELLOW)");
+
+        // 7b. Approaching train heading to blocked Branch A passes back of oppA while scouting:
+        //     MUST stop BEFORE sigC7 and MUST NOT leave any phantom reservation on the intermediate block!
+        double stopC7 = net7.scout(approachingA, 15.0, 10.0, 100.0, true, false);
+        check(stopC7 >= 0.0 && Math.abs(stopC7 - 2.5) < 0.05 && net7.getActiveReservationCount() == 0,
+                "Blocked chain through back-facing boundary stops before CROSS signal with ZERO phantom reservations (stop="
+                        + stopC7 + ", res=" + net7.getActiveReservationCount() + ")");
+
+        // 7c. Intermediate block (between oppA @10m on rJA and sigA7 @2m on rA) occupied while sigA7 & sigB7 are GREEN -> sigC7 MUST be YELLOW!
+        double progressMidA = rApp.railMath.getLength() + 19.0; // tail at 11.0m on rJA (strictly past oppA @10m!), head at 19.0m
+        net7.beginTickExplicit(d2, List.of(trainOnA), v -> progressMidA);
+        net7.endTick(d2);
+        check(sigA7.getState(true) == SignalState.GREEN && sigB7.getState(true) == SignalState.GREEN
+                && sigC7.getState(true) == SignalState.YELLOW,
+                "Occupied intermediate block past back-facing boundary marks that branch blocked (YELLOW)");
+
+        // 7d. Departing train with reserveRail=false (simulating terminus doorCooldown > 0):
+        //     Sees clear path (-1.0) so doors can close, yet holds ZERO premature reservations!
+        net7.beginTickExplicit(d2, List.of(), v -> 0.0);
+        double doorCheck = net7.scout(approachingB, 16.0, 0.0, 100.0, false, true);
+        check(doorCheck < 0.0 && net7.getActiveReservationCount() == 0,
+                "Stopped train with doors still closing (reserveRail=false) checks green without reserving crossing");
+        check(oppA.hasBoxes(false) && !oppA.hasBoxes(true),
+                "Opposite-direction one-way boundary retains only its back-facing box");
+    }
+
+    private static final class SignalTestVehicle extends Vehicle {
+        SignalTestVehicle(long id, VehicleExtraData extra) {
+            super(extra, SIDING, TransportMode.TRAIN, DATA);
+            try {
+                Field idField = org.mtr.core.generated.data.NameColorDataBaseSchema.class.getDeclaredField("id");
+                idField.setAccessible(true);
+                idField.setLong(this, id);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+        @Override public boolean getIsOnRoute() { return true; }
     }
 
     private static void testPidsTextBatch() throws Exception {

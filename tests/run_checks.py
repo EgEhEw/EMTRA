@@ -28,8 +28,9 @@ jars = [mtr, cached('org.spongepowered', 'mixin', '0.8.5'),
 jars += [cached('org.ow2.asm', artifact, '9.7.1') for artifact in ['asm', 'asm-tree', 'asm-analysis']]
 # These sources use MTR and Mixin without needing Minecraft's mapped client classes.
 source_root = root / 'src/main/java/com/egehew/emtra'
-sources = [p for package in ['compat', 'data', 'duck', 'mixin'] for p in (source_root / package).glob('*.java')
-           if p.name != 'DashboardScreenMixin.java']
+excluded_mixins = {'DashboardScreenMixin.java', 'BlockSignalBaseMixin.java', 'BlockSignalBaseUseMixin.java', 'ItemBrushSignalMixin.java'}
+sources = [p for package in ['compat', 'data', 'duck', 'mixin', 'signal'] for p in (source_root / package).glob('*.java')
+           if p.name not in excluded_mixins]
 sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java']
 with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
     classpath = ':'.join(map(str, jars))

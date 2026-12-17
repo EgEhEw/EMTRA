@@ -65,6 +65,8 @@ public final class EmtraClientConfig {
 	public static volatile int TRAIN_MUFFLE_TREBLE;
 	/** How much of the muffle is removed while the doors are fully open, in percent. */
 	public static volatile int TRAIN_MUFFLE_DOOR_OPEN;
+	/** Show Create-style colored signal blocks along rails when holding signal or rail tools. */
+	public static volatile boolean SIGNAL_BLOCK_OVERLAY;
 	/** Time for the muffle to fade in or out when boarding, alighting or when the doors move, in milliseconds. */
 	public static volatile int TRAIN_MUFFLE_FADE_MS;
 	/** Extra smoothing of the muffle following the doors (the doors themselves move over about 1.6 s), in milliseconds. */
@@ -97,6 +99,7 @@ public final class EmtraClientConfig {
 		defaults.setProperty("trainMuffleDoorOpen", "75");
 		defaults.setProperty("trainMuffleFadeMs", "700");
 		defaults.setProperty("trainMuffleDoorFadeMs", "250");
+		defaults.setProperty("signalBlockOverlay", "true");
 		final Properties properties = new Properties();
 		properties.putAll(defaults);
 		boolean missing = true;
@@ -132,6 +135,7 @@ public final class EmtraClientConfig {
 		TRAIN_MUFFLE_DOOR_OPEN = integer(properties, "trainMuffleDoorOpen", 75, 0, 100);
 		TRAIN_MUFFLE_FADE_MS = integer(properties, "trainMuffleFadeMs", 700, 0, 5000);
 		TRAIN_MUFFLE_DOOR_FADE_MS = integer(properties, "trainMuffleDoorFadeMs", 250, 0, 5000);
+		SIGNAL_BLOCK_OVERLAY = bool(properties, "signalBlockOverlay", true);
 		if (missing) {
 			save();
 		}
@@ -160,6 +164,7 @@ public final class EmtraClientConfig {
 		properties.setProperty("trainMuffleDoorOpen", String.valueOf(TRAIN_MUFFLE_DOOR_OPEN));
 		properties.setProperty("trainMuffleFadeMs", String.valueOf(TRAIN_MUFFLE_FADE_MS));
 		properties.setProperty("trainMuffleDoorFadeMs", String.valueOf(TRAIN_MUFFLE_DOOR_FADE_MS));
+		properties.setProperty("signalBlockOverlay", String.valueOf(SIGNAL_BLOCK_OVERLAY));
 		try {
 			Files.createDirectories(FILE.getParent());
 			try (OutputStream outputStream = Files.newOutputStream(FILE)) {

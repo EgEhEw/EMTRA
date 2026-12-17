@@ -3,6 +3,8 @@ package com.egehew.emtra.screen;
 import com.egehew.emtra.compat.AlternatePlatformConfig;
 import com.egehew.emtra.compat.AlternatePlatformConfig.Provider;
 import com.egehew.emtra.render.EmtraClientConfig;
+import com.egehew.emtra.signal.SignalConfig;
+import com.egehew.emtra.signal.mc.client.EmtraSignalClient;
 import org.mtr.mapping.holder.ClickableWidget;
 import org.mtr.mapping.holder.MutableText;
 import org.mtr.mapping.holder.Screen;
@@ -50,6 +52,12 @@ public class EmtraConfigScreen extends MTRScreenBase {
 			});
 			rows.add(new Row("options.emtra.alternate_platform_system", provider, null, 0));
 		}
+		section("options.emtra.section_signals");
+		toggle("options.emtra.create_style_signals", SignalConfig::isCreateSignalsEnabled, value -> {
+			SignalConfig.setCreateSignalsEnabled(value);
+			EmtraSignalClient.sendToggleToServer(value);
+		});
+		toggle("options.emtra.signal_block_overlay", () -> EmtraClientConfig.SIGNAL_BLOCK_OVERLAY, value -> EmtraClientConfig.SIGNAL_BLOCK_OVERLAY = value);
 		section("options.emtra.section_render");
 		toggle("options.emtra.render_instancing", () -> EmtraClientConfig.RENDER_INSTANCING, value -> EmtraClientConfig.RENDER_INSTANCING = value);
 		toggle("options.emtra.render_rail_cache", () -> EmtraClientConfig.RENDER_RAIL_CACHE, value -> EmtraClientConfig.RENDER_RAIL_CACHE = value);

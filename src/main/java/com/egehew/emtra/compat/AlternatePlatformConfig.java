@@ -19,8 +19,17 @@ public final class AlternatePlatformConfig {
 
 	private static final Path FILE = Path.of("config", "emtra-common.properties");
 	private static final String KEY = "alternatePlatformSystem";
-	private static final Provider STARTUP_PROVIDER = load();
-	private static Provider configuredProvider = STARTUP_PROVIDER;
+	private static final String KEY_CREATE_SIGNALS = "createStyleSignals";
+	private static final Provider STARTUP_PROVIDER;
+	private static Provider configuredProvider;
+	private static volatile boolean createStyleSignals;
+
+	static {
+		final Properties loaded = loadProperties();
+		STARTUP_PROVIDER = parseProvider(loaded);
+		configuredProvider = STARTUP_PROVIDER;
+		createStyleSignals = parseCreateSignals(loaded);
+	}
 
 	private AlternatePlatformConfig() {
 	}
@@ -38,32 +47,68 @@ public final class AlternatePlatformConfig {
 	}
 
 	public static synchronized void setConfiguredProvider(Provider provider) {
-		if (write(provider)) {
+		if (write(provider, createStyleSignals)) {
 			configuredProvider = provider;
 		}
 	}
 
-	private static Provider load() {
+	public static boolean isCreateStyleSignalsEnabled() {
+		return createStyleSignals;
+	}
+
+	public static synchronized void setCreateStyleSignalsEnabled(boolean enabled) {
+		if (write(configuredProvider, enabled)) {
+			createStyleSignals = enabled;
+		} else {
+			createStyleSignals = enabled;
+		}
+	}
+
+	private static Properties loadProperties() {
+		final Properties properties = new Properties();
 		if (Files.notExists(FILE)) {
-			write(Provider.EMTRA);
-			return Provider.EMTRA;
+			write(Provider.EMTRA, true);
+			properties.setProperty(KEY, Provider.EMTRA.name());
+			properties.setProperty(KEY_CREATE_SIGNALS, "true");
+			return properties;
 		}
 		try (InputStream stream = Files.newInputStream(FILE)) {
-			final Properties properties = new Properties();
 			properties.load(stream);
+			if (!properties.containsKey(KEY_CREATE_SIGNALS)) {
+				properties.setProperty(KEY_CREATE_SIGNALS, "true");
+				write(parseProvider(properties), true);
+			}
+			return properties;
+		} catch (IOException exception) {
+			EmtraMod.LOGGER.warn("Could not read common config from {}. Using defaults.", FILE, exception);
+			return properties;
+		}
+	}
+
+	private static Provider parseProvider(Properties properties) {
+		try {
 			return Provider.valueOf(properties.getProperty(KEY, Provider.EMTRA.name()).trim().toUpperCase(Locale.ROOT));
-		} catch (IOException | IllegalArgumentException exception) {
-			EmtraMod.LOGGER.warn("Could not read the alternate platform system from {}. Using EMTRA.", FILE, exception);
+		} catch (IllegalArgumentException exception) {
+			EmtraMod.LOGGER.warn("Invalid {} in {}. Using EMTRA.", KEY, FILE, exception);
 			return Provider.EMTRA;
 		}
 	}
 
-	private static boolean write(Provider provider) {
+	private static boolean parseCreateSignals(Properties properties) {
+		final String raw = properties.getProperty(KEY_CREATE_SIGNALS, "true").trim();
+		return !"false".equalsIgnoreCase(raw);
+	}
+
+	private static boolean write(Provider provider, boolean signalsEnabled) {
 		try {
 			Files.createDirectories(FILE.getParent());
 			final Path temp = Files.createTempFile(FILE.getParent(), "emtra-common-", ".tmp");
 			try {
-				Files.writeString(temp, "# Alternate platform system: EMTRA or MAGIC. Restart after changing.\n" + KEY + "=" + provider.name() + "\n");
+				final String content = "# Alternate platform system: EMTRA or MAGIC. Restart after changing.\n"
+						+ KEY + "=" + provider.name() + "\n"
+						+ "# Create-style block signalling (Signal Box + Chain Signals). Can be toggled live via /emtra signals or Config screen.\n"
+						+ KEY_CREATE_SIGNALS + "=" + signalsEnabled + "\n";
+				Files.writeString(temp, content);
 				try {
 					Files.move(temp, FILE, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 				} catch (AtomicMoveNotSupportedException ignored) {
@@ -74,7 +119,7 @@ public final class AlternatePlatformConfig {
 			}
 			return true;
 		} catch (IOException exception) {
-			EmtraMod.LOGGER.warn("Could not save the alternate platform system to {}", FILE, exception);
+			EmtraMod.LOGGER.warn("Could not save common config to {}", FILE, exception);
 			return false;
 		}
 	}
