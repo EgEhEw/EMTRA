@@ -195,7 +195,7 @@ public final class EmtraSignalNetwork {
 			if (list == null || list.isEmpty()) {
 				final UUID groupId = railSingleGroup.get(hexId);
 				final SignalGroup g = groupId == null ? null : groups.get(groupId);
-				if (g != null && g.isOccupiedUnlessVehicle(vehicleId)) {
+				if (g != null && !g.atoZone && g.isOccupiedUnlessVehicle(vehicleId)) {
 					return true;
 				}
 			} else {
@@ -203,7 +203,7 @@ public final class EmtraSignalNetwork {
 				final double len = pd.getRailLength();
 				final UUID midGroupId = getGroupAt(hexId, len * 0.5D);
 				final SignalGroup midGroup = midGroupId == null ? null : groups.get(midGroupId);
-				if (midGroup != null && midGroup.isOccupiedUnlessVehicle(vehicleId)) {
+				if (midGroup != null && !midGroup.atoZone && midGroup.isOccupiedUnlessVehicle(vehicleId)) {
 					return true;
 				}
 			}
@@ -510,12 +510,30 @@ public final class EmtraSignalNetwork {
 		// 5. Assign Create-style non-adjacent block colors.
 		resolveColors();
 
-		// 6. Precompute reachable exit branches for every CROSS_SIGNAL side.
+		// 6. Precompute reachable exit branches for every CROSS_SIGNAL side and mark ATO moving-block zones.
 		for (final SignalBoundary boundary : validBoundaries) {
 			for (int side = 0; side < 2; side++) {
 				final boolean forward = side == SignalBoundary.FORWARD;
-				if (boundary.hasBoxes(forward) && boundary.getType(forward) == SignalType.CROSS_SIGNAL) {
+				if (!boundary.hasBoxes(forward)) {
+					continue;
+				}
+				final SignalType type = boundary.getType(forward);
+				if (type == SignalType.CROSS_SIGNAL) {
 					boundary.chainedBranches[side] = collectChainedBranches(data, boundary, forward);
+				} else if (type == SignalType.ATO_SIGNAL) {
+					final UUID enteringId = boundary.getGroup(forward);
+					final SignalGroup entering = enteringId == null ? null : groups.get(enteringId);
+					if (entering != null) {
+						entering.atoZone = true;
+					}
+					for (final SignalBoundary.ChainedBranch branch : collectChainedBranches(data, boundary, forward)) {
+						for (final UUID midGroupId : branch.intermediateGroups) {
+							final SignalGroup midGroup = groups.get(midGroupId);
+							if (midGroup != null) {
+								midGroup.atoZone = true;
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1305,11 +1323,24 @@ public final class EmtraSignalNetwork {
 							&& boundary.getType(enteringForward) == SignalType.CROSS_SIGNAL;
 					final boolean isFacingEntry = hasFacingBox
 							&& boundary.getType(enteringForward) == SignalType.ENTRY_SIGNAL;
-					final boolean occupied = (hasFacingBox && boundary.isForcedRed(enteringForward))
+					final boolean isFacingAto = hasFacingBox
+							&& boundary.getType(enteringForward) == SignalType.ATO_SIGNAL;
+					final boolean forcedRed = hasFacingBox && boundary.isForcedRed(enteringForward);
+					final boolean occupied = forcedRed
 							|| enteringGroup.isOccupiedUnlessVehicle(vehicleId);
 
 					if (!trackingCross) {
-						if (isFacingCross) {
+						if (isFacingAto) {
+							// ATO transition: allow trains through in MTR moving-block mode unless redstone-forced RED.
+							// Do not reserve enteringGroup so following trains can also enter behind us.
+							if (forcedRed) {
+								finishBlockedScout(vehicleId, reserveRail, isDeparting, stagedChains, newBrakingReservations, groupsBeforeBlock);
+								return Math.max(0.0D, boundaryProgress - STOP_MARGIN - checkRailProgress);
+							}
+						} else if (!hasFacingBox && enteringGroup.atoZone) {
+							// Back-facing opposite-direction boundary inside an ATO zone: pass smoothly in MTR moving-block
+							// mode until reaching the next facing fixed-block signal ahead.
+						} else if (isFacingCross) {
 							if (occupied) {
 								finishBlockedScout(vehicleId, reserveRail, isDeparting, stagedChains, newBrakingReservations, groupsBeforeBlock);
 								return Math.max(0.0D, boundaryProgress - STOP_MARGIN - checkRailProgress);
@@ -1330,18 +1361,14 @@ public final class EmtraSignalNetwork {
 							}
 						}
 					} else {
-						pendingChain.put(enteringGroupId, hasFacingBox ? boundary.id : lastFacingCrossBoundaryId);
-						if (isFacingCross) {
-							lastFacingCrossBoundaryId = boundary.id;
-						}
-						if (occupied) {
-							// Entire chain is blocked -> stop BEFORE the chain entry signal and reserve NOTHING in the chain!
-							pendingChain.clear();
-							finishBlockedScout(vehicleId, reserveRail, isDeparting, stagedChains, newBrakingReservations, groupsBeforeBlock);
-							return Math.max(0.0D, crossStartBoundaryProgress - STOP_MARGIN - checkRailProgress);
-						}
-						if (isFacingEntry) {
-							// Reached real facing exit ENTRY signal and every block in chain is free -> stage chain!
+						if (isFacingAto) {
+							// Chain exits into an ATO moving-block zone: stop before chain signal only if ATO is forced RED.
+							if (forcedRed) {
+								pendingChain.clear();
+								finishBlockedScout(vehicleId, reserveRail, isDeparting, stagedChains, newBrakingReservations, groupsBeforeBlock);
+								return Math.max(0.0D, crossStartBoundaryProgress - STOP_MARGIN - checkRailProgress);
+							}
+							// Reserve only the pre-ATO junction blocks in pendingChain (never exclusively lock the ATO zone!).
 							if (reserveRail && crossStartBoundaryProgress <= chainReserveLimit) {
 								stagedChains.putAll(pendingChain);
 							}
@@ -1353,8 +1380,33 @@ public final class EmtraSignalNetwork {
 							if (boundaryProgress > scanLimit) {
 								break;
 							}
+						} else {
+							pendingChain.put(enteringGroupId, hasFacingBox ? boundary.id : lastFacingCrossBoundaryId);
+							if (isFacingCross) {
+								lastFacingCrossBoundaryId = boundary.id;
+							}
+							if (occupied) {
+								// Entire chain is blocked -> stop BEFORE the chain entry signal and reserve NOTHING in the chain!
+								pendingChain.clear();
+								finishBlockedScout(vehicleId, reserveRail, isDeparting, stagedChains, newBrakingReservations, groupsBeforeBlock);
+								return Math.max(0.0D, crossStartBoundaryProgress - STOP_MARGIN - checkRailProgress);
+							}
+							if (isFacingEntry) {
+								// Reached real facing exit ENTRY signal and every block in chain is free -> stage chain!
+								if (reserveRail && crossStartBoundaryProgress <= chainReserveLimit) {
+									stagedChains.putAll(pendingChain);
+								}
+								groupsBeforeBlock.addAll(pendingChain.keySet());
+								trackingCross = false;
+								crossStartBoundaryProgress = -1.0D;
+								lastFacingCrossBoundaryId = null;
+								pendingChain.clear();
+								if (boundaryProgress > scanLimit) {
+									break;
+								}
+							}
+							// Otherwise (another facing CROSS_SIGNAL or back-facing opposite-direction boundary): keep tracking chain!
 						}
-						// Otherwise (another facing CROSS_SIGNAL or back-facing opposite-direction boundary): keep tracking chain!
 					}
 				}
 			}
@@ -1513,18 +1565,29 @@ public final class EmtraSignalNetwork {
 				}
 				final UUID enteringGroupId = boundary.getGroup(forward);
 				final UUID oppositeGroupId = boundary.getGroup(!forward);
+				final SignalGroup group = enteringGroupId == null ? null : groups.get(enteringGroupId);
+				final SignalType type = boundary.getType(forward);
+				if (type == SignalType.ATO_SIGNAL) {
+					if (group == null) {
+						boundary.setState(forward, SignalState.INVALID);
+					} else if (boundary.isForcedRed(forward)) {
+						boundary.setState(forward, SignalState.RED);
+					} else {
+						boundary.setState(forward, SignalState.GREEN);
+					}
+					continue;
+				}
 				if (enteringGroupId == null || Objects.equals(enteringGroupId, oppositeGroupId)) {
 					boundary.setState(forward, SignalState.INVALID);
 					continue;
 				}
-				final SignalGroup group = groups.get(enteringGroupId);
 				if (group == null) {
 					boundary.setState(forward, SignalState.INVALID);
 					continue;
 				}
 				if (boundary.isForcedRed(forward) || group.isOccupiedUnlessBoundary(boundary.id)) {
 					boundary.setState(forward, SignalState.RED);
-				} else if (boundary.getType(forward) == SignalType.ENTRY_SIGNAL) {
+				} else if (type == SignalType.ENTRY_SIGNAL) {
 					boundary.setState(forward, SignalState.GREEN);
 				} else {
 					// Provisional GREEN for CROSS until Pass 2 resolves exits.
@@ -1633,7 +1696,7 @@ public final class EmtraSignalNetwork {
 			hash = hash * 31 + boundary.getAspectConfig(false).hashCode();
 		}
 		for (final SignalGroup group : groups.values()) {
-			hash = hash * 31 + (group.isAnyOccupied() ? 1 : 0) + (group.isAnyReserved() ? 2 : 0);
+			hash = hash * 31 + (group.isAnyOccupied() ? 1 : 0) + (group.isAnyReserved() ? 2 : 0) + (group.atoZone ? 4 : 0);
 		}
 		if (hash == lastStateHash && latestSnapshot.topologyRevision == topologyRevision) {
 			return;
@@ -1669,7 +1732,7 @@ public final class EmtraSignalNetwork {
 
 		final List<SignalSnapshot.GroupView> groupViews = new ArrayList<>(groups.size());
 		for (final SignalGroup group : groups.values()) {
-			groupViews.add(new SignalSnapshot.GroupView(group.id, group.color, group.isAnyOccupied(), group.isAnyReserved()));
+			groupViews.add(new SignalSnapshot.GroupView(group.id, group.color, group.isAnyOccupied(), group.isAnyReserved(), group.atoZone));
 		}
 
 		final Map<String, UUID> singleGroupsCopy = new HashMap<>(railSingleGroup);

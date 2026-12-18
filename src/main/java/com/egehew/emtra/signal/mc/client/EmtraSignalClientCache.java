@@ -142,7 +142,7 @@ public final class EmtraSignalClientCache {
 	}
 
 	public static int getGroupRgb(SyncedGroup group) {
-		return EdgeGroupColor.fromOrdinal(group.colorOrdinal).rgb;
+		return group.atoZone ? 0x00C8FF : EdgeGroupColor.fromOrdinal(group.colorOrdinal).rgb;
 	}
 
 	public static final class BoxClientState {

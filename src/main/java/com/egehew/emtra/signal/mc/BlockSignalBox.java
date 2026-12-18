@@ -204,10 +204,23 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			return ActionResult.SUCCESS;
 		}
 		final SignalType nextType = be.toggleSignalType(world);
-		final String key = nextType == SignalType.CROSS_SIGNAL
-				? "message.emtra.signal_box.mode_chain"
-				: "message.emtra.signal_box.mode_entry";
-		final TextFormatting color = nextType == SignalType.CROSS_SIGNAL ? TextFormatting.GOLD : TextFormatting.GREEN;
+		final String key;
+		final TextFormatting color;
+		switch (nextType) {
+			case CROSS_SIGNAL:
+				key = "message.emtra.signal_box.mode_chain";
+				color = TextFormatting.GOLD;
+				break;
+			case ATO_SIGNAL:
+				key = "message.emtra.signal_box.mode_ato";
+				color = TextFormatting.AQUA;
+				break;
+			case ENTRY_SIGNAL:
+			default:
+				key = "message.emtra.signal_box.mode_entry";
+				color = TextFormatting.GREEN;
+				break;
+		}
 		player.sendMessage(Text.cast(TextHelper.setStyle(
 				TextHelper.translatable(key),
 				Style.getEmptyMapped().withColor(color)

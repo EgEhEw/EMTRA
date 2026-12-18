@@ -205,9 +205,19 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 				: "gui.emtra.signal_box.mtr_lights_custom";
 		buttonAspectConfig.setMessage2(Text.cast(TextHelper.translatable(aspectKey)));
 
-		final String modeKey = selectedType == SignalType.CROSS_SIGNAL
-				? "gui.emtra.signal_box.mode_chain"
-				: "gui.emtra.signal_box.mode_entry";
+		final String modeKey;
+		switch (selectedType) {
+			case CROSS_SIGNAL:
+				modeKey = "gui.emtra.signal_box.mode_chain";
+				break;
+			case ATO_SIGNAL:
+				modeKey = "gui.emtra.signal_box.mode_ato";
+				break;
+			case ENTRY_SIGNAL:
+			default:
+				modeKey = "gui.emtra.signal_box.mode_entry";
+				break;
+		}
 		buttonSignalMode.setMessage2(Text.cast(TextHelper.translatable(modeKey)));
 		buttonSignalMode.setActiveMapped(hasTarget);
 		buttonClearModel.setActiveMapped(!selectedModelId.isEmpty());
@@ -402,8 +412,13 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 		final int stateColor;
 		switch (stateNow) {
 			case GREEN:
-				stateKey = "gui.emtra.signal_box.state_green";
-				stateColor = 0xFF32F068;
+				if (selectedType == SignalType.ATO_SIGNAL) {
+					stateKey = "gui.emtra.signal_box.state_ato";
+					stateColor = 0xFF00D4FF;
+				} else {
+					stateKey = "gui.emtra.signal_box.state_green";
+					stateColor = 0xFF32F068;
+				}
 				break;
 			case YELLOW:
 				stateKey = "gui.emtra.signal_box.state_yellow";

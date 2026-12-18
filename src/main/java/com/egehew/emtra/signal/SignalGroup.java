@@ -13,6 +13,9 @@ public final class SignalGroup {
 	public final UUID id;
 	public EdgeGroupColor color = EdgeGroupColor.YELLOW;
 
+	/** True if this block is entered via an {@link SignalType#ATO_SIGNAL} (MTR moving-block territory). */
+	public boolean atoZone = false;
+
 	/** Vehicles whose physical body currently overlaps this group (rebuilt every simulator tick). */
 	public final Set<Long> occupyingVehicles = new HashSet<>();
 

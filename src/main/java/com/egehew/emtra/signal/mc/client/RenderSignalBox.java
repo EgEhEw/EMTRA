@@ -1,6 +1,7 @@
 package com.egehew.emtra.signal.mc.client;
 
 import com.egehew.emtra.signal.SignalState;
+import com.egehew.emtra.signal.SignalType;
 import com.egehew.emtra.signal.mc.BlockSignalBox;
 import org.mtr.mapping.holder.BlockPos;
 import org.mtr.mapping.holder.BlockState;
@@ -86,8 +87,11 @@ public final class RenderSignalBox extends BlockEntityRenderer<BlockSignalBox.Bl
 		final SignalState signalState = !EmtraSignalClientCache.isActive()
 				? SignalState.INVALID
 				: (cached != null ? cached.state : entity.getSignalState());
+		final SignalType signalType = cached != null ? cached.type : entity.getSignalType();
 
-		final int argb = signalState.toArgb(System.currentTimeMillis());
+		final int argb = (signalType == SignalType.ATO_SIGNAL && signalState == SignalState.GREEN)
+				? 0xFF00D4FF
+				: signalState.toArgb(System.currentTimeMillis());
 		final int drawMask = visibleMask;
 		final StoredMatrixTransformations base = new StoredMatrixTransformations(
 				centerX,

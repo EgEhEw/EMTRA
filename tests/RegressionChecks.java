@@ -597,6 +597,100 @@ public final class RegressionChecks {
                 "isPathRangeBlocked ignores self occupancy");
         check(!net7.isPathRangeBlocked(trainOnB.vehicleExtraData.immutablePath, 2, 2, approachingB.getId()),
                 "isPathRangeBlocked reports free alternate platform block as clear");
+
+        // 9. ATO Transition Signal (3rd mode: ENTRY -> CROSS -> ATO -> ENTRY):
+        //    Corridor: p0 --rA--> p1 [CROSS 501] --rB--> p2 [ATO 502] --rC--> p3 [opp-dir ENTRY 503 <-] --rD--> p4 [ENTRY 504 ->] --rE--> p5
+        check(SignalType.ENTRY_SIGNAL.next() == SignalType.CROSS_SIGNAL
+                && SignalType.CROSS_SIGNAL.next() == SignalType.ATO_SIGNAL
+                && SignalType.ATO_SIGNAL.next() == SignalType.ENTRY_SIGNAL,
+                "SignalType cycles ENTRY -> CROSS -> ATO -> ENTRY");
+        check(SignalType.fromOrdinal(SignalType.ATO_SIGNAL.ordinal()) == SignalType.ATO_SIGNAL,
+                "SignalType.fromOrdinal round-trips ATO_SIGNAL");
+
+        Data dAto = new Data() {};
+        Position ap0 = new Position(0, 64, 100);
+        Position ap1 = new Position(30, 64, 100);
+        Position ap2 = new Position(60, 64, 100);
+        Position ap3 = new Position(90, 64, 100);
+        Position ap4 = new Position(120, 64, 100);
+        Position ap5 = new Position(150, 64, 100);
+        Rail ar1 = Rail.newRail(ap0, Angle.E, ap1, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail ar2 = Rail.newRail(ap1, Angle.E, ap2, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail ar3 = Rail.newRail(ap2, Angle.E, ap3, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail ar4 = Rail.newRail(ap3, Angle.E, ap4, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail ar5 = Rail.newRail(ap4, Angle.E, ap5, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        dAto.rails.add(ar1); dAto.rails.add(ar2); dAto.rails.add(ar3); dAto.rails.add(ar4); dAto.rails.add(ar5);
+        dAto.sync();
+
+        EmtraSignalNetwork netAto = new EmtraSignalNetwork(null);
+        SignalBoundary bCross = netAto.upsertSignalBox(501L, ap0, ap1, 25.0, true, SignalType.CROSS_SIGNAL, false);
+        SignalBoundary bAto = netAto.upsertSignalBox(502L, ap1, ap2, 25.0, true, SignalType.ATO_SIGNAL, false);
+        SignalBoundary bOpp = netAto.upsertSignalBox(503L, ap2, ap3, 25.0, false, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary bReEntry = netAto.upsertSignalBox(504L, ap3, ap4, 25.0, true, SignalType.ENTRY_SIGNAL, false);
+        netAto.rebuildGroups(dAto);
+
+        check(netAto.getGroup(bAto.getGroup(true)).atoZone,
+                "Block directly past ATO_SIGNAL is marked as atoZone");
+        check(netAto.getGroup(bOpp.getGroup(true)).atoZone,
+                "Block past back-facing opposite-direction boundary inside ATO corridor is also atoZone");
+        check(!netAto.getGroup(bReEntry.getGroup(true)).atoZone,
+                "Fixed block past downstream facing ENTRY_SIGNAL exits ATO territory (atoZone=false)");
+
+        double l1 = ar1.railMath.getLength(), l2 = ar2.railMath.getLength(), l3 = ar3.railMath.getLength(),
+                l4 = ar4.railMath.getLength(), l5 = ar5.railMath.getLength();
+        List<Rail> atoRails = List.of(ar1, ar2, ar3, ar4, ar5);
+        List<Position> atoNodes = List.of(ap0, ap1, ap2, ap3, ap4, ap5);
+
+        Vehicle leadInAto = signalVehicle(dAto, 7001L, 10.0, atoRails, atoNodes);
+        Vehicle follower = signalVehicle(dAto, 7002L, 10.0, atoRails, atoNodes);
+        Vehicle blockerInFixed = signalVehicle(dAto, 7003L, 10.0, atoRails, atoNodes);
+        var atoPath = leadInAto.vehicleExtraData.immutablePath;
+
+        // Train 1 is inside ATO zone (on ar3/ar4); Train 2 approaches CROSS (501) -> ATO (502) -> MUST PASS!
+        netAto.beginTickExplicit(dAto, List.of(leadInAto), v -> l1 + l2 + 15.0);
+        double crossToAto = netAto.scout(follower, 20.0, 15.0, l1 + l2 + l3 + l4 + l5, true, false);
+        check(crossToAto < 0.0,
+                "Follower train passes upstream CROSS -> ATO_SIGNAL even while lead train is already in ATO zone");
+        check(netAto.getGroup(bCross.getGroup(true)).reservedByVehicleId == 7002L
+                && netAto.getGroup(bAto.getGroup(true)).reservedByVehicleId == 0L,
+                "CROSS->ATO reserves pre-ATO junction block without exclusively locking the ATO zone");
+
+        // Follower passing back-facing opposite-direction signal inside ATO zone does NOT stop for lead train ahead in ATO zone
+        netAto.beginTickExplicit(dAto, List.of(leadInAto), v -> l1 + l2 + l3 + 10.0);
+        double passBackInAto = netAto.scout(follower, l1 + l2 + 20.0, 15.0, l1 + l2 + l3 + l4 + l5, true, false);
+        check(passBackInAto < 0.0,
+                "Train inside ATO zone passes back-facing opposite-direction signal smoothly MTR-style");
+
+        // Redstone forced-red on ATO_SIGNAL MUST stop approaching trains (both directly and before upstream CROSS)!
+        netAto.setSignalBoxPower(502L, true);
+        netAto.beginTickExplicit(dAto, List.of(), v -> 0.0);
+        double stoppedByForcedAto = netAto.scout(follower, l1 + 15.0, 20.0, l1 + l2 + l3 + l4 + l5, true, false);
+        double stoppedAtCrossByForcedAto = netAto.scout(follower, 15.0, 20.0, l1 + l2 + l3 + l4 + l5, true, false);
+        netAto.endTick(dAto);
+        check(stoppedByForcedAto >= 0.0, "Redstone forced-red on ATO_SIGNAL stops train directly before ATO_SIGNAL");
+        check(stoppedAtCrossByForcedAto >= 0.0, "Redstone forced-red on ATO_SIGNAL stops train before upstream CROSS_SIGNAL");
+        check(bAto.getState(true) == SignalState.RED, "Redstone forced-red turns ATO_SIGNAL RED (got " + bAto.getState(true) + ")");
+        check(bCross.getState(true) == SignalState.RED, "Redstone forced-red on ATO_SIGNAL turns upstream CROSS_SIGNAL RED (got " + bCross.getState(true) + ")");
+        netAto.setSignalBoxPower(502L, false);
+
+        // Lead train inside ATO zone approaches downstream facing fixed-block ENTRY_SIGNAL (504) while fixed block ar5 is occupied -> MUST STOP!
+        netAto.beginTickExplicit(dAto, List.of(leadInAto, blockerInFixed),
+                v -> v.getId() == 7001L ? (l1 + l2 + l3 + 15.0) : (l1 + l2 + l3 + l4 + 15.0));
+        double exitAtoBlocked = netAto.scout(leadInAto, l1 + l2 + l3 + 15.0, 20.0, l1 + l2 + l3 + l4 + l5, true, false);
+        netAto.endTick(dAto);
+        check(exitAtoBlocked >= 0.0 && bReEntry.getState(true) == SignalState.RED && bAto.getState(true) == SignalState.GREEN,
+                "Train in ATO zone stops at downstream fixed-block ENTRY_SIGNAL when fixed block ahead is occupied");
+
+        // isPathRangeBlocked skips ATO zones (physical occupancy checks handle alternate platform selection inside ATO zones)
+        check(!netAto.isPathRangeBlocked(atoPath, 2, 3, follower.getId()),
+                "isPathRangeBlocked does not block alternate platform selection inside an ATO zone");
+        check(netAto.isPathRangeBlocked(atoPath, 4, 4, leadInAto.getId()),
+                "isPathRangeBlocked still blocks occupied fixed block after exiting ATO zone");
     }
 
     private static void testSingleplayerPauseClock() {

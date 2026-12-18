@@ -116,12 +116,14 @@ public final class EmtraSignalClientHooks {
 		public final int colorOrdinal;
 		public final boolean occupied;
 		public final boolean reserved;
+		public final boolean atoZone;
 
-		public SyncedGroup(UUID id, int colorOrdinal, boolean occupied, boolean reserved) {
+		public SyncedGroup(UUID id, int colorOrdinal, boolean occupied, boolean reserved, boolean atoZone) {
 			this.id = id;
 			this.colorOrdinal = colorOrdinal;
 			this.occupied = occupied;
 			this.reserved = reserved;
+			this.atoZone = atoZone;
 		}
 	}
 }

@@ -66,7 +66,8 @@ public final class PacketSyncSignals extends PacketHandler {
 			final int colorOrd = receiver.readInt();
 			final boolean occ = receiver.readBoolean();
 			final boolean res = receiver.readBoolean();
-			groups.add(new EmtraSignalClientHooks.SyncedGroup(id, colorOrd, occ, res));
+			final boolean ato = receiver.readBoolean();
+			groups.add(new EmtraSignalClientHooks.SyncedGroup(id, colorOrd, occ, res, ato));
 		}
 
 		final int railCount = receiver.readInt();
@@ -92,7 +93,7 @@ public final class PacketSyncSignals extends PacketHandler {
 		}
 		this.groups = new ArrayList<>(snapshot.groups.size());
 		for (final SignalSnapshot.GroupView gv : snapshot.groups) {
-			this.groups.add(new EmtraSignalClientHooks.SyncedGroup(gv.id, gv.color.ordinal(), gv.occupied, gv.reserved));
+			this.groups.add(new EmtraSignalClientHooks.SyncedGroup(gv.id, gv.color.ordinal(), gv.occupied, gv.reserved, gv.atoZone));
 		}
 		this.railSingleGroups = fullTopology ? new HashMap<>(snapshot.railSingleGroups) : new HashMap<>();
 	}
@@ -134,6 +135,7 @@ public final class PacketSyncSignals extends PacketHandler {
 			sender.writeInt(g.colorOrdinal);
 			sender.writeBoolean(g.occupied);
 			sender.writeBoolean(g.reserved);
+			sender.writeBoolean(g.atoZone);
 		}
 
 		sender.writeInt(railSingleGroups.size());

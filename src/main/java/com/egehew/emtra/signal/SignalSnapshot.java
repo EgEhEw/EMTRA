@@ -136,12 +136,14 @@ public final class SignalSnapshot {
 		public final EdgeGroupColor color;
 		public final boolean occupied;
 		public final boolean reserved;
+		public final boolean atoZone;
 
-		public GroupView(UUID id, EdgeGroupColor color, boolean occupied, boolean reserved) {
+		public GroupView(UUID id, EdgeGroupColor color, boolean occupied, boolean reserved, boolean atoZone) {
 			this.id = id;
 			this.color = color;
 			this.occupied = occupied;
 			this.reserved = reserved;
+			this.atoZone = atoZone;
 		}
 	}
 }

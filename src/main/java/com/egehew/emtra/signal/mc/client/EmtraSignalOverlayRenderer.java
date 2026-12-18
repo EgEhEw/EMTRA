@@ -3,6 +3,7 @@ package com.egehew.emtra.signal.mc.client;
 import com.egehew.emtra.duck.IMtrSignalLink;
 import com.egehew.emtra.render.EmtraClientConfig;
 import com.egehew.emtra.signal.SignalState;
+import com.egehew.emtra.signal.SignalType;
 import com.egehew.emtra.signal.mc.BlockSignalBox;
 import com.egehew.emtra.signal.mc.EmtraSignalClientHooks.SyncedBoundary;
 import com.egehew.emtra.signal.mc.EmtraSignalClientHooks.SyncedGroup;
@@ -402,14 +403,14 @@ public final class EmtraSignalOverlayRenderer {
 
 			int pinColor = 0xFFFFFFFF;
 			if (drawForwardArrow) {
-				final int stateColor = b.stateForward.toArgb(now);
+				final int stateColor = resolveSignalArgb(b.typeForward, b.stateForward, now);
 				pinColor = stateColor;
 				final int arrowColor = hoveredForward ? (flashBright ? 0xFFFFFFFF : 0xFF33F0FF) : stateColor;
 				final double arrowSize = hoveredForward ? (flashBright ? 0.56D : 0.44D) : (holdingRailRelated ? 0.42D : 0.34D);
 				drawTrackArrow(px, arrowY, pz, tx, ty, tz, true, arrowColor, arrowSize);
 			}
 			if (drawBackwardArrow) {
-				final int stateColor = b.stateBackward.toArgb(now);
+				final int stateColor = resolveSignalArgb(b.typeBackward, b.stateBackward, now);
 				if (!drawForwardArrow) {
 					pinColor = stateColor;
 				}
@@ -426,7 +427,7 @@ public final class EmtraSignalOverlayRenderer {
 						: pinColor;
 				drawVerticalPin(px, arrowY, pz, effectivePinColor, isHoveredBoundary ? 1.40D : 1.15D);
 
-				final int fColor = b.stateForward.toArgb(now);
+				final int fColor = resolveSignalArgb(b.typeForward, b.stateForward, now);
 				for (final long boxLong : b.forwardBoxPositions) {
 					final boolean isThisHovered = boxLong == hoveredBoxLong;
 					if (holdingRailRelated || isThisHovered) {
@@ -434,7 +435,7 @@ public final class EmtraSignalOverlayRenderer {
 						drawLineToBox(world, boxLong, px, arrowY + 0.12D, pz, lineColor);
 					}
 				}
-				final int bColor = b.stateBackward.toArgb(now);
+				final int bColor = resolveSignalArgb(b.typeBackward, b.stateBackward, now);
 				for (final long boxLong : b.backwardBoxPositions) {
 					final boolean isThisHovered = boxLong == hoveredBoxLong;
 					if (holdingRailRelated || isThisHovered) {
@@ -444,6 +445,12 @@ public final class EmtraSignalOverlayRenderer {
 				}
 			}
 		}
+	}
+
+	private static int resolveSignalArgb(SignalType type, SignalState state, long now) {
+		return (type == SignalType.ATO_SIGNAL && state == SignalState.GREEN)
+				? 0xFF00D4FF
+				: state.toArgb(now);
 	}
 
 	private static void renderCustomPackModel(
