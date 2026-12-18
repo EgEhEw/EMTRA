@@ -63,6 +63,9 @@ public final class EmtraSignalOverlayRenderer {
 	private static final double ARROW_Y = 0.395D;
 	private static final double BOUNDARY_GAP = 0.24D;
 	private static final double OVERLAY_MAX_DIST = 96.0D;
+	private static final double ATO_DASH_LEN = 0.70D;
+	private static final double ATO_GAP_LEN = 0.55D;
+	private static final double ATO_DASH_CYCLE = ATO_DASH_LEN + ATO_GAP_LEN;
 
 	private static long lastLinkerScanTime = 0L;
 	private static long lastLinkerBoxLong = Long.MIN_VALUE;
@@ -285,8 +288,14 @@ public final class EmtraSignalOverlayRenderer {
 				: (0xFF000000 | baseRgb);
 
 		final double span = endDist - startDist;
-		final int steps = Math.max(1, (int) Math.ceil(span / 1.5D));
 		final double halfWidth = 0.16D;
+
+		if (group.atoZone) {
+			drawDashedAtoRibbon(rail, startDist, endDist, span, halfWidth, argb);
+			return;
+		}
+
+		final int steps = Math.max(1, (int) Math.ceil(span / 1.5D));
 
 		final double[] xs = new double[steps + 1];
 		final double[] ys = new double[steps + 1];
@@ -335,6 +344,69 @@ public final class EmtraSignalOverlayRenderer {
 						x2, y1, z2, x1, y1, z1, x4, y2, z4, x3, y2, z3,
 						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
 			}
+		});
+	}
+
+	/**
+	 * Renders ATO (moving-block) corridors as a crisp dashed/notched ribbon so they are immediately
+	 * distinguishable from solid fixed-block signal groups even when a nearby block shares a blue/cyan hue.
+	 */
+	private static void drawDashedAtoRibbon(Rail rail, double startDist, double endDist, double span, double halfWidth, int argb) {
+		final List<double[]> dashes = new ArrayList<>();
+		if (span <= ATO_DASH_LEN) {
+			appendDashQuad(rail, startDist, endDist, halfWidth, dashes);
+		} else {
+			final double firstPhase = Math.floor(startDist / ATO_DASH_CYCLE) * ATO_DASH_CYCLE;
+			for (double d = firstPhase; d < endDist; d += ATO_DASH_CYCLE) {
+				final double s = Math.max(startDist, d);
+				final double e = Math.min(endDist, d + ATO_DASH_LEN);
+				if (e - s >= 0.14D) {
+					appendDashQuad(rail, s, e, halfWidth, dashes);
+				}
+			}
+			if (dashes.isEmpty()) {
+				appendDashQuad(rail, startDist, endDist, halfWidth, dashes);
+			}
+		}
+		if (dashes.isEmpty()) {
+			return;
+		}
+		MainRenderer.scheduleRender(WHITE_TEXTURE, false, QueuedRenderLayer.LIGHT, (gh, offset) -> {
+			for (int i = 0, n = dashes.size(); i < n; i++) {
+				final double[] q = dashes.get(i);
+				// q = [x1, y1, z1, x2, z2, x3, y2, z3, x4, z4]
+				IDrawing.drawTexture(gh,
+						q[0], q[1], q[2], q[3], q[1], q[4], q[5], q[6], q[7], q[8], q[6], q[9],
+						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
+				IDrawing.drawTexture(gh,
+						q[3], q[1], q[4], q[0], q[1], q[2], q[8], q[6], q[9], q[5], q[6], q[7],
+						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
+			}
+		});
+	}
+
+	private static void appendDashQuad(Rail rail, double s, double e, double halfWidth, List<double[]> out) {
+		final Vector p1 = rail.railMath.getPosition(s, false);
+		final Vector p2 = rail.railMath.getPosition(e, false);
+		final double dx = p2.x() - p1.x();
+		final double dz = p2.z() - p1.z();
+		final double l = Math.sqrt(dx * dx + dz * dz);
+		final double rx;
+		final double rz;
+		if (l > 1e-5D) {
+			rx = (-dz / l) * halfWidth;
+			rz = (dx / l) * halfWidth;
+		} else {
+			rx = halfWidth;
+			rz = 0.0D;
+		}
+		final double y1 = p1.y() + BLOCK_OVERLAY_Y;
+		final double y2 = p2.y() + BLOCK_OVERLAY_Y;
+		out.add(new double[]{
+				p1.x() - rx, y1, p1.z() - rz,
+				p1.x() + rx, p1.z() + rz,
+				p2.x() + rx, y2, p2.z() + rz,
+				p2.x() - rx, p2.z() - rz
 		});
 	}
 

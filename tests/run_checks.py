@@ -31,7 +31,8 @@ source_root = root / 'src/main/java/com/egehew/emtra'
 excluded_mixins = {'DashboardScreenMixin.java', 'BlockSignalBaseMixin.java', 'BlockSignalBaseUseMixin.java', 'ItemBrushSignalMixin.java'}
 sources = [p for package in ['compat', 'data', 'duck', 'mixin', 'signal'] for p in (source_root / package).glob('*.java')
            if p.name not in excluded_mixins]
-sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java']
+sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java',
+            source_root / 'render/SparseOcclusionCache.java', source_root / 'render/FastOcclusionMath.java']
 with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
     classpath = ':'.join(map(str, jars))
     subprocess.run(['javac', '-proc:none', '--release', '17', '-cp', classpath, '-d', directory,

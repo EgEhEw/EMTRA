@@ -7,7 +7,9 @@ import com.egehew.emtra.data.DivertedVehicleState;
 import com.egehew.emtra.data.RoutingPathData;
 import com.egehew.emtra.data.SidingMufflerConfig;
 import com.egehew.emtra.duck.IVehicle;
+import com.egehew.emtra.render.FastOcclusionMath;
 import com.egehew.emtra.render.PidsTextPatch;
+import com.egehew.emtra.render.SparseOcclusionCache;
 import com.egehew.emtra.signal.EmtraPauseState;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
@@ -56,6 +58,7 @@ public final class RegressionChecks {
         testSingleplayerPauseClock();
         testSidingMufflerConfig();
         testDivertedVehiclePersistence();
+        testFastOcclusion();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -1012,6 +1015,91 @@ public final class RegressionChecks {
         DivertedVehicleState missing = DivertedVehicleState.readEntry(new JsonReader(json));
         check(missing != null && !missing.resolveAndValidate(emptyData, TransportMode.TRAIN),
                 "DivertedVehicleState safely rejects restored path when rails were removed");
+    }
+
+    private static void testFastOcclusion() {
+        // 1. SparseOcclusionCache: visible=1, hidden=2, O(1) epoch reset, out-of-bounds safe
+        SparseOcclusionCache cache = new SparseOcclusionCache(128);
+        check(cache.getState(10, 20, 30) == 0, "SparseOcclusionCache starts unknown (0)");
+        cache.setLastVisible();
+        check(cache.getState(10, 20, 30) == 1, "SparseOcclusionCache setLastVisible writes 1");
+        check(cache.getState(10, 20, 31) == 0, "Adjacent voxel remains unknown");
+        cache.setLastHidden();
+        check(cache.getState(10, 20, 31) == 2, "SparseOcclusionCache setLastHidden writes 2");
+        cache.setVisible(200, 150, 220);
+        cache.setHidden(201, 150, 220);
+        check(cache.getState(200, 150, 220) == 1 && cache.getState(201, 150, 220) == 2,
+                "SparseOcclusionCache direct setVisible/setHidden across pages");
+        check(cache.getState(-1, 0, 0) == 0 && cache.getState(999, 0, 0) == 0,
+                "SparseOcclusionCache safely ignores out-of-range coordinates");
+        cache.resetCache();
+        check(cache.getState(10, 20, 30) == 0 && cache.getState(200, 150, 220) == 0,
+                "SparseOcclusionCache O(1) reset clears all previously touched pages");
+
+        // 2. Pillar blocking scenario (mirrors Photo 1 -> Photo 2 stepping out from behind a granite block!)
+        // Curved tunnel rail ahead at z = 25..75, curving from x = 0 to x = 30 at y = 50.
+        Rail curvedRail = Rail.newRail(
+                new Position(0, 50, 25), Angle.S,
+                new Position(30, 50, 75), Angle.E,
+                Rail.Shape.QUADRATIC, 0,
+                new org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList<>(),
+                80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        FastOcclusionMath.RailSamples samples = FastOcclusionMath.computeRailSamples(curvedRail);
+        check(samples.centerPts.length >= 6 && samples.envelopePts.length >= 18,
+                "Curved rail precomputes coarse-to-fine centerline and envelope probes");
+
+        // Wide solid pillar / wall directly in front of camera at x=0..6, y=49..56, z=2 blocking view from x=1,z=0,
+        // while stepping left to x=-2,z=0 opens a clear sightline around the pillar!
+        FastOcclusionMath.VoxelOpaqueSampler pillarWorld = (x, y, z) ->
+                z == 2 && x >= 0 && x <= 60 && y >= 48 && y <= 60;
+
+        SparseOcclusionCache opacityCache = new SparseOcclusionCache(128);
+        boolean hiddenBehindWall = FastOcclusionMath.isRailVisible(samples, 2.5, 51.6, 0.5, 128, opacityCache, pillarWorld);
+        check(!hiddenBehindWall, "Curved rail completely behind solid wall is occluded");
+
+        opacityCache.resetCache();
+        boolean visibleAfterSteppingOut = FastOcclusionMath.isRailVisible(samples, -1.5, 51.6, 0.5, 128, opacityCache, pillarWorld);
+        check(visibleAfterSteppingOut, "Stepping out around the wall immediately reveals the curved rail");
+
+        // 3. Underground rail below solid 2-block-thick street stays occluded (envelope probes reject opaque target voxels!)
+        FastOcclusionMath.VoxelOpaqueSampler undergroundCeiling = (x, y, z) -> y == 52 || y == 53;
+        opacityCache.resetCache();
+        boolean undergroundVisibleFromStreet = FastOcclusionMath.isRailVisible(samples, 10.5, 55.6, 40.5, 128, opacityCache, undergroundCeiling);
+        check(!undergroundVisibleFromStreet, "Underground rail below solid roof stays culled from street above");
+
+        // 4. Open tunnel peeking over a low 1-block parapet (y<=50, top at 51.0) with eye at 50.8:
+        //    trackbed centerline (y=50.5) is hidden behind the parapet, while air-checked overhead probe (+2.5m -> y=52.5)
+        //    clears y=51.0 at z=20 (50.8 + 1.7 * 1.5/7.0 = 51.16 > 51.0) and stays visible!
+        FastOcclusionMath.VoxelOpaqueSampler lowParapet = (x, y, z) -> z == 20 && y <= 50;
+        opacityCache.resetCache();
+        check(!FastOcclusionMath.isPointVisible(0.5, 50.8, 18.5, 0.5, 50.5, 25.5, false, 0, 50, 18, 128, opacityCache, lowParapet),
+                "Trackbed centerline behind 1-block parapet is blocked");
+        opacityCache.resetCache();
+        boolean visibleOverLowWall = FastOcclusionMath.isRailVisible(samples, 0.5, 50.8, 18.5, 128, opacityCache, lowParapet);
+        check(visibleOverLowWall, "Tunnel rail whose upper opening peeks over a low parapet remains visible");
+
+        // 5. Large AABB occlusion (MSD curved catenary / long vehicle): bounded ray budget & accurate behind-wall culling
+        int[] queryCount = {0};
+        FastOcclusionMath.VoxelOpaqueSampler countedWall = (x, y, z) -> {
+            queryCount[0]++;
+            return z == 5 && y >= 40 && y <= 70;
+        };
+        opacityCache.resetCache();
+        boolean largeHidden = FastOcclusionMath.isLargeAABBVisible(0, 50, 20, 60, 65, 80, 30.5, 51.6, 0.5, 128, opacityCache, countedWall);
+        check(!largeHidden, "Large 60x15x60 AABB behind solid wall is properly culled");
+        check(queryCount[0] < 500, "Large hidden 60x15x60 AABB queries <500 voxels (got " + queryCount[0] + ") instead of 50,000+ rays");
+
+        opacityCache.resetCache();
+        FastOcclusionMath.VoxelOpaqueSampler windowWall = (x, y, z) ->
+                z == 5 && !(x >= 28 && x <= 32 && y >= 50 && y <= 55);
+        boolean largeVisibleThroughWindow = FastOcclusionMath.isLargeAABBVisible(0, 50, 20, 60, 65, 80, 30.5, 51.6, 0.5, 128, opacityCache, windowWall);
+        check(largeVisibleThroughWindow, "Large AABB visible through a gap/window is detected immediately");
+
+        // 6. Camera-voxel wall-clipping tolerance: camera inside/touching a block does not self-occlude step 0
+        FastOcclusionMath.VoxelOpaqueSampler onlyCamBlock = (x, y, z) -> x == 0 && y == 51 && z == 0;
+        opacityCache.resetCache();
+        check(FastOcclusionMath.isPointVisible(0.5, 51.5, 0.5, 0.5, 51.5, 20.5, false, 0, 51, 0, 128, opacityCache, onlyCamBlock),
+                "DDA ignores opaque camera start voxel (wall-clipping tolerance)");
     }
 
     private static void check(boolean ok, String description) {
