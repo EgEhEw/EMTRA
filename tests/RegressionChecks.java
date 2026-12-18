@@ -10,6 +10,7 @@ import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.render.FastOcclusionMath;
 import com.egehew.emtra.render.PidsTextPatch;
 import com.egehew.emtra.render.SparseOcclusionCache;
+import com.egehew.emtra.render.VehicleSeatMath;
 import com.egehew.emtra.signal.EmtraPauseState;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
@@ -59,6 +60,7 @@ public final class RegressionChecks {
         testSidingMufflerConfig();
         testDivertedVehiclePersistence();
         testFastOcclusion();
+        testSeatFloorSafeguard();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -1100,6 +1102,54 @@ public final class RegressionChecks {
         opacityCache.resetCache();
         check(FastOcclusionMath.isPointVisible(0.5, 51.5, 0.5, 0.5, 51.5, 20.5, false, 0, 51, 0, 128, opacityCache, onlyCamBlock),
                 "DDA ignores opaque camera start voxel (wall-clipping tolerance)");
+    }
+
+    private static void testSeatFloorSafeguard() {
+        // R160 / R68: floor at 16.625/16 = 1.0390625, flat SEAT plate at exact floor height -> lifted by +0.4 blocks
+        double r160FloorY = 16.625 / 16.0;
+        double[] r160Floors = {-1.375, r160FloorY, -7.225, 1.375, 6.6};
+        double r160Resolved = VehicleSeatMath.resolveSeatTopY(-1.0, r160FloorY, 0.0, r160Floors);
+        check(Math.abs(r160Resolved - (r160FloorY + 0.4)) < 1e-6,
+                "Flat floor-level SEAT (R160/R68) lifts to floorY + 0.4 blocks");
+
+        // ABB: floor at 0.0, seat_markers maxY at 8.18555/16 = 0.5116 -> untouched
+        double[] abbFloors = {-1.25, 0.0, -4.0, 1.25, 4.0};
+        double abbSeatY = 8.18555 / 16.0;
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.6, abbSeatY, 1.4, abbFloors) - abbSeatY) < 1e-6,
+                "Properly elevated ABB seat stays untouched");
+
+        // SD160: floor at 0.0, seat_p maxY at 7/16 = 0.4375 -> untouched
+        double sdSeatY = 7.0 / 16.0;
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.7, sdSeatY, 0.0, abbFloors) - sdSeatY) < 1e-6,
+                "Properly elevated SD160 seat stays untouched");
+
+        // Double-decker: lower deck at 0.5, upper deck at 3.0
+        double[] doubleDecker = {
+                -1.2, 0.5, -6.0, 1.2, 6.0,
+                -1.2, 3.0, -6.0, 1.2, 6.0
+        };
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.8, 0.5, 0.0, doubleDecker) - 0.9) < 1e-6,
+                "Double-decker lower flat seat lifts to lower floor + 0.4");
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.8, 1.0, 0.0, doubleDecker) - 1.0) < 1e-6,
+                "Double-decker lower elevated seat stays untouched");
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.8, 3.0, 0.0, doubleDecker) - 3.4) < 1e-6,
+                "Double-decker upper flat seat lifts to upper floor + 0.4");
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.8, 3.5, 0.0, doubleDecker) - 3.5) < 1e-6,
+                "Double-decker upper elevated seat stays untouched");
+
+        // Split-level low-floor tram: low middle floor (z=-4..4, y=0.35), high end bogie floor (z=8..14, y=0.90)
+        double[] lowFloorTram = {
+                -1.2, 0.35, -4.0, 1.2, 4.0,
+                -1.2, 0.90, 8.0, 1.2, 14.0
+        };
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.9, 0.85, 0.0, lowFloorTram) - 0.85) < 1e-6,
+                "Low-floor tram elevated seat (y=0.85) is NOT mis-matched to distant high-floor end deck (y=0.90)");
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.9, 0.35, 0.0, lowFloorTram) - 0.75) < 1e-6,
+                "Low-floor tram flat seat on low deck lifts to 0.35 + 0.4");
+
+        // Empty floor array fallback returns raw seatMaxY safely
+        check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.0, 1.0, 0.0, new double[0]) - 1.0) < 1e-6,
+                "Empty floor array leaves seatMaxY unchanged");
     }
 
     private static void check(boolean ok, String description) {

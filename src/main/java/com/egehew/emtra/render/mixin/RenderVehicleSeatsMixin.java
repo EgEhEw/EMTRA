@@ -37,7 +37,7 @@ public abstract class RenderVehicleSeatsMixin {
 		if (VehicleRidingMovement.isRiding(vehicleId) && car == VehicleRidingMovementAccessor.emtra$getRidingVehicleCarNumber()
 				&& !OptimizedRenderer.renderingShadows()) {
 			VehicleSeats.currentCar = new VehicleSeats.Car(vehicle, resource.left(), resource.rightBoolean() && !vehicle.getIsOnRoute(),
-					car, body, player, world);
+					car, body, player, world, VehicleSeats.extractFloorBoxes(floors));
 		}
 		try {
 			VehicleRidingMovement.movePlayer(elapsed, vehicleId, car, floors, previous, front, rear, body);

@@ -1,5 +1,7 @@
 package com.egehew.emtra.render;
 
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
 import org.mtr.mapping.holder.Box;
 import org.mtr.mapping.holder.ClientPlayerEntity;
 import org.mtr.mapping.holder.ClientWorld;
@@ -84,10 +86,12 @@ public final class VehicleSeats {
 				model.modelProperties.iterateParts(part -> {
 					if (!((Object) part instanceof VehicleSeatPart seats) || !car.matches(seats.emtra$seatCondition())) return;
 					for (Box box : seats.emtra$seatBoxes()) {
-						double distance = hitDistance(box, eye, direction, reach);
-						if (distance >= selection.distance) continue;
 						Vector3d center = box.getCenter();
-						Vector3d base = new Vector3d(center.getXMapped(), box.getMaxYMapped() - PLAYER_HIP_HEIGHT,
+						double seatTopY = VehicleSeatMath.resolveSeatTopY(
+								center.getXMapped(), box.getMaxYMapped(), center.getZMapped(), car.floorBoxes());
+						double distance = hitDistance(box, seatTopY, eye, direction, reach);
+						if (distance >= selection.distance) continue;
+						Vector3d base = new Vector3d(center.getXMapped(), seatTopY - PLAYER_HIP_HEIGHT,
 								center.getZMapped());
 						selection.distance = distance;
 						selection.seat = new Seat(base, seats.emtra$seatCondition(), car.resource);
@@ -106,15 +110,41 @@ public final class VehicleSeats {
 		return occupied[0];
 	}
 
-	private static double hitDistance(Box box, Vector3d eye, Vector3d direction, double reach) {
+	private static double hitDistance(Box box, double seatTopY, Vector3d eye, Vector3d direction, double reach) {
 		// Narrow marker cubes are easier to target with a small margin around their surfaces.
+		// When a floor-level SEAT plate was lifted by the safeguard, extend the click volume up to the cushion height too.
+		double upperY = Math.max(box.getMaxYMapped(), seatTopY) + 0.18;
 		double[] interval = {0, reach};
 		if (clip(interval, eye.getXMapped(), direction.getXMapped(), box.getMinXMapped() - 0.05, box.getMaxXMapped() + 0.05)
-				&& clip(interval, eye.getYMapped(), direction.getYMapped(), box.getMinYMapped() - 0.05, box.getMaxYMapped() + 0.18)
+				&& clip(interval, eye.getYMapped(), direction.getYMapped(), box.getMinYMapped() - 0.05, upperY)
 				&& clip(interval, eye.getZMapped(), direction.getZMapped(), box.getMinZMapped() - 0.05, box.getMaxZMapped() + 0.05)) {
 			return interval[0];
 		}
 		return Double.POSITIVE_INFINITY;
+	}
+
+	/** Snapshots car-local FLOOR boxes (excluding doorways) as flat [minX, maxY, minZ, maxX, maxZ] entries. */
+	public static double[] extractFloorBoxes(ObjectArrayList<ObjectBooleanImmutablePair<Box>> floors) {
+		if (floors == null || floors.isEmpty()) return new double[0];
+		int count = 0;
+		for (int i = 0, n = floors.size(); i < n; i++) {
+			ObjectBooleanImmutablePair<Box> pair = floors.get(i);
+			if (pair != null && pair.rightBoolean() && pair.left() != null) count++;
+		}
+		if (count == 0) return new double[0];
+		double[] out = new double[count * 5];
+		int idx = 0;
+		for (int i = 0, n = floors.size(); i < n; i++) {
+			ObjectBooleanImmutablePair<Box> pair = floors.get(i);
+			if (pair == null || !pair.rightBoolean() || pair.left() == null) continue;
+			Box b = pair.left();
+			out[idx++] = b.getMinXMapped();
+			out[idx++] = b.getMaxYMapped();
+			out[idx++] = b.getMinZMapped();
+			out[idx++] = b.getMaxXMapped();
+			out[idx++] = b.getMaxZMapped();
+		}
+		return out;
 	}
 
 	private static boolean clip(double[] interval, double start, double direction, double min, double max) {
@@ -127,7 +157,7 @@ public final class VehicleSeats {
 	}
 
 	public record Car(VehicleExtension vehicle, VehicleResource resource, boolean fromPackCreator, int index,
-			PositionAndRotation body, ClientPlayerEntity player, ClientWorld world) {
+			PositionAndRotation body, ClientPlayerEntity player, ClientWorld world, double[] floorBoxes) {
 		public boolean matches(PartCondition condition) {
 			return VehicleResource.matchesCondition(vehicle, condition, fromPackCreator);
 		}
