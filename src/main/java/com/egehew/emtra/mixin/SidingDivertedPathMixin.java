@@ -1,9 +1,11 @@
 package com.egehew.emtra.mixin;
 
 import com.egehew.emtra.EmtraMod;
+import com.egehew.emtra.compat.MagicMtrCompat;
 import com.egehew.emtra.data.DivertedVehicleState;
 import com.egehew.emtra.duck.IVehicleExtraData;
 import org.mtr.core.data.Data;
+import org.mtr.core.data.PathData;
 import org.mtr.core.data.Position;
 import org.mtr.core.data.Siding;
 import org.mtr.core.data.TransportMode;
@@ -100,7 +102,10 @@ public abstract class SidingDivertedPathMixin extends SidingSchema {
 				continue;
 			}
 			if (saved.resolveAndValidate(data, transportMode)) {
+				final var oldPath = vehicle.vehicleExtraData.immutablePath;
+				final int firstDiff = emtra$firstDiffIndex(oldPath, saved.path);
 				extra.emtra$setPath(saved.path, saved.repeatIndex1, saved.repeatIndex2, saved.totalDistance);
+				MagicMtrCompat.alignTimetable(vehicle, oldPath, vehicle.vehicleExtraData.immutablePath, firstDiff);
 				restored++;
 			} else {
 				EmtraMod.LOGGER.warn("Skipped restoring diverted path for vehicle {} on siding {} because one or more rails no longer exist", vehicle.getId(), id);
@@ -110,5 +115,16 @@ public abstract class SidingDivertedPathMixin extends SidingSchema {
 			EmtraMod.LOGGER.info("Restored {} diverted vehicle path(s) on siding {}", restored, id);
 		}
 		emtra$savedDivertedPaths.clear();
+	}
+
+	@Unique
+	private static int emtra$firstDiffIndex(List<PathData> oldPath, List<PathData> newPath) {
+		final int limit = Math.min(oldPath.size(), newPath.size());
+		for (int i = 0; i < limit; i++) {
+			if (!oldPath.get(i).isSameRail(newPath.get(i))) {
+				return i;
+			}
+		}
+		return limit;
 	}
 }

@@ -58,16 +58,37 @@ public final class DivertedVehicleState {
 		return new DivertedVehicleState(vehicleId, repeatIndex1, repeatIndex2, totalDistance, path);
 	}
 
-	/** Populates transient rail references and validates every rail in the saved path still exists in the world. */
+	/**
+	 * True for MTR's synthetic infinite-repeat sentinel appended at {@code path.size() - 1} by
+	 * {@code VehicleExtraData.createPathData} / {@code RoutingPathData.spliceAlternatePath}:
+	 * {@code startPosition == endPosition == (0,0,0)} and {@code endDistance == Double.MAX_VALUE}.
+	 * That sentinel never maps to a physical rail in {@code data.positionsToRail}.
+	 */
+	public static boolean isRepeatSentinel(PathData pd, int index, int pathSize, long repeatIndex2) {
+		return pd != null
+				&& index == pathSize - 1
+				&& (repeatIndex2 > 0L || pd.getEndDistance() >= Double.MAX_VALUE * 0.5D)
+				&& pd.getOrderedPosition1().equals(pd.getOrderedPosition2());
+	}
+
+	/** Populates transient rail references and validates every real rail in the saved path still exists in the world. */
 	public boolean resolveAndValidate(Data data, TransportMode transportMode) {
 		if (path.isEmpty() || data == null || data.positionsToRail == null) {
 			return false;
 		}
-		for (final PathData pd : path) {
+		final int size = path.size();
+		for (int i = 0; i < size; i++) {
+			final PathData pd = path.get(i);
 			if (pd == null) {
 				return false;
 			}
-			final var rail = Data.tryGet(data.positionsToRail, pd.getOrderedPosition1(), pd.getOrderedPosition2());
+			if (isRepeatSentinel(pd, i, size, repeatIndex2)) {
+				continue;
+			}
+			var rail = Data.tryGet(data.positionsToRail, pd.getOrderedPosition1(), pd.getOrderedPosition2());
+			if (rail == null) {
+				rail = Data.tryGet(data.positionsToRail, pd.getOrderedPosition2(), pd.getOrderedPosition1());
+			}
 			if (rail == null) {
 				return false;
 			}

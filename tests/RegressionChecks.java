@@ -1017,6 +1017,24 @@ public final class RegressionChecks {
         DivertedVehicleState missing = DivertedVehicleState.readEntry(new JsonReader(json));
         check(missing != null && !missing.resolveAndValidate(emptyData, TransportMode.TRAIN),
                 "DivertedVehicleState safely rejects restored path when rails were removed");
+
+        // Infinite-repeat route with MTR's Double.MAX_VALUE (0,0,0)->(0,0,0) sentinel at repeatIndex2 (Greenfield case!)
+        ObjectArrayList<PathData> repeatingPath = new ObjectArrayList<>(path);
+        repeatingPath.add(new PathData(new PathData(new JsonReader(new JsonObject())), 52.0, Double.MAX_VALUE));
+        JsonObject repJson = new JsonObject();
+        DivertedVehicleState.writeEntry(new JsonWriter(repJson), 987654321L, 1L, 2L, 52.0, repeatingPath);
+        DivertedVehicleState restoredRep = DivertedVehicleState.readEntry(new JsonReader(repJson));
+        check(restoredRep != null && restoredRep.path.size() == 3,
+                "DivertedVehicleState preserves repeating sentinel entry across serialization");
+        check(restoredRep.resolveAndValidate(d, TransportMode.TRAIN),
+                "DivertedVehicleState accepts MTR's Double.MAX_VALUE (0,0,0) repeat sentinel at repeatIndex2");
+        check(restoredRep.path.get(0).getRail() != null && restoredRep.path.get(1).getRail() != null
+                && restoredRep.path.get(2).getRail() != null,
+                "All real segments and the repeating sentinel resolve non-null rails after reload");
+        // Removing a real rail in a repeating path still fails validation safely
+        DivertedVehicleState missingRep = DivertedVehicleState.readEntry(new JsonReader(repJson));
+        check(missingRep != null && !missingRep.resolveAndValidate(emptyData, TransportMode.TRAIN),
+                "DivertedVehicleState still rejects repeating path if a real rail was removed");
     }
 
     private static void testFastOcclusion() {
