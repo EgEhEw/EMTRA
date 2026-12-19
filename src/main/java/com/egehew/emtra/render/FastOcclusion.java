@@ -408,7 +408,7 @@ public final class FastOcclusion {
 	// =========================================================================
 
 	public static void beforeRenderRails() {
-		if (ModShaderHandler.renderingShadows()) {
+		if (RailRenderCache.isShadowPass()) {
 			return;
 		}
 		final MinecraftClient client = MinecraftClient.getInstance();

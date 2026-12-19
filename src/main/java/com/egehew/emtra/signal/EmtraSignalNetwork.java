@@ -96,9 +96,13 @@ public final class EmtraSignalNetwork {
 	/** Transient braking-distance reservations per vehicle: {@code vehicleId -> (groupId -> boundaryId)}. */
 	private final Map<Long, Map<UUID, UUID>> vehicleBrakingReservations = new HashMap<>();
 
-	/** Vehicles that were active during the latest {@link #beginTick(Data)} pass (for pruning dead reservations). */
+	/** Vehicles that were active during the latest {@link #beginTick(Data, long)} pass (for pruning dead reservations). */
 	private final Set<Long> activeVehiclesThisTick = new HashSet<>();
 
+	/** Chain reservations loaded from disk, resolved once {@link #rebuildGroups(Data)} builds the signal graph. */
+	private final List<SavedChainReservation> pendingLoadedChainReservations = new ArrayList<>();
+
+	private long currentTickMillis = 50L;
 	private boolean topologyDirty = true;
 	private boolean firstTickAfterLoad = true;
 	private boolean saveDirty = false;
@@ -1177,8 +1181,16 @@ public final class EmtraSignalNetwork {
 	 * Mirrors Create's {@code GlobalRailwayManager.tick} clear + {@code Train.earlyTick}.
 	 */
 	public void beginTick(Data data) {
+		beginTick(data, 50L);
+	}
+
+	public void beginTick(Data data, long millisElapsed) {
+		this.currentTickMillis = Math.max(0L, millisElapsed);
 		if (topologyDirty) {
 			rebuildGroups(data);
+		}
+		if (!pendingLoadedChainReservations.isEmpty()) {
+			restoreLoadedChainReservations();
 		}
 		for (final SignalGroup group : groups.values()) {
 			group.clearTickState();
@@ -1280,6 +1292,9 @@ public final class EmtraSignalNetwork {
 	public void beginTickExplicit(Data data, Iterable<Vehicle> vehicles, java.util.function.ToDoubleFunction<Vehicle> progressGetter) {
 		if (topologyDirty) {
 			rebuildGroups(data);
+		}
+		if (!pendingLoadedChainReservations.isEmpty()) {
+			restoreLoadedChainReservations();
 		}
 		for (final SignalGroup group : groups.values()) {
 			group.clearTickState();
@@ -1473,6 +1488,22 @@ public final class EmtraSignalNetwork {
 	}
 
 	/**
+	 * Minimum forward scan &amp; reservation distance required so a vehicle can never cross a signal boundary
+	 * inside a single large simulation tick (e.g. MTR's 1000ms catch-up ticks or server lag spikes) without
+	 * first checking and reserving the block it is about to enter.
+	 */
+	public static double computeStepGuardDistance(double speed, double acceleration, long tickMillis) {
+		if (tickMillis <= 0L) {
+			return 0.0D;
+		}
+		final double dt = tickMillis;
+		final double safeSpeed = Math.max(0.0D, speed);
+		final double safeAccel = Math.max(0.0D, acceleration);
+		final double maxStepDist = safeSpeed * dt + 0.5D * safeAccel * dt * dt;
+		return maxStepDist > 0.0D ? (maxStepDist + STOP_MARGIN + 2.0D) : 0.0D;
+	}
+
+	/**
 	 * Scans forward along a vehicle's path for signals, mirroring Create's {@code Navigation.tick} signal scout.
 	 *
 	 * @return distance from {@code checkRailProgress} to the stop point before a blocking signal (>= 0),
@@ -1496,12 +1527,18 @@ public final class EmtraSignalNetwork {
 
 		final long vehicleId = vehicle.getId();
 		// Full braking lookahead so fast MTR trains always start decelerating in time for RED signals,
-		// while actual block reservation is capped near the signal so trains don't lock blocks 100m early.
-		final double brakingNoFlicker = isDeparting
+		// while actual block reservation is capped near the signal at normal 50ms ticks AND expanded
+		// automatically to cover the full step distance during large ticks (1000ms catch-up / lag spikes).
+		final double vehicleSpeed = ((Object) vehicle instanceof ISignalVehicle sv) ? Math.max(0.0D, sv.emtra$sigGetSpeed()) : 0.0D;
+		final double stepGuard = computeStepGuardDistance(vehicleSpeed, vehicle.vehicleExtraData.getAcceleration(), currentTickMillis);
+		final double baseBraking = isDeparting
 				? PRE_DEPARTURE_LOOKAHEAD
 				: Math.max(3.0D, safeStoppingDistance + 3.0D - (safeStoppingDistance % 3.0D));
-		final double entryReserveLimit = checkRailProgress + Math.min(brakingNoFlicker, MAX_ENTRY_RESERVE_DISTANCE) + STOP_MARGIN;
-		final double chainReserveLimit = checkRailProgress + Math.min(brakingNoFlicker, MAX_CHAIN_RESERVE_DISTANCE) + STOP_MARGIN;
+		final double brakingNoFlicker = Math.max(baseBraking, stepGuard);
+		final double entryReserveDist = Math.max(MAX_ENTRY_RESERVE_DISTANCE, stepGuard);
+		final double chainReserveDist = Math.max(MAX_CHAIN_RESERVE_DISTANCE, stepGuard);
+		final double entryReserveLimit = checkRailProgress + Math.min(brakingNoFlicker, entryReserveDist) + STOP_MARGIN;
+		final double chainReserveLimit = checkRailProgress + Math.min(brakingNoFlicker, chainReserveDist) + STOP_MARGIN;
 
 		final int repeat1 = getRepeatIndex1(vehicle.vehicleExtraData);
 		final int repeat2 = getRepeatIndex2(vehicle.vehicleExtraData);
@@ -2063,6 +2100,7 @@ public final class EmtraSignalNetwork {
 			final JsonObject root = parsed.getAsJsonObject();
 			boundaries.clear();
 			boxPosToBoundary.clear();
+			pendingLoadedChainReservations.clear();
 			if (root.has("boundaries") && root.get("boundaries").isJsonArray()) {
 				for (final JsonElement elem : root.getAsJsonArray("boundaries")) {
 					if (elem.isJsonObject()) {
@@ -2079,12 +2117,48 @@ public final class EmtraSignalNetwork {
 					}
 				}
 			}
+			if (root.has("chainReservations") && root.get("chainReservations").isJsonArray()) {
+				for (final JsonElement elem : root.getAsJsonArray("chainReservations")) {
+					if (!elem.isJsonObject()) {
+						continue;
+					}
+					final JsonObject obj = elem.getAsJsonObject();
+					try {
+						final long vehicleId = obj.get("vehicleId").getAsLong();
+						final UUID groupBoundaryId = UUID.fromString(obj.get("groupBoundaryId").getAsString());
+						final boolean groupForward = obj.get("groupForward").getAsBoolean();
+						final UUID guardBoundaryId = UUID.fromString(obj.get("guardBoundaryId").getAsString());
+						if (vehicleId != 0L) {
+							pendingLoadedChainReservations.add(new SavedChainReservation(vehicleId, groupBoundaryId, groupForward, guardBoundaryId));
+						}
+					} catch (Exception ignored) {
+					}
+				}
+			}
 			topologyDirty = true;
 			saveDirty = false;
 			EmtraMod.LOGGER.info("Loaded {} EMTRA signal boundaries from {}", boundaries.size(), saveFile);
 		} catch (Exception exception) {
 			EmtraMod.LOGGER.warn("Could not load EMTRA signal boundaries from {}", saveFile, exception);
 		}
+	}
+
+	private void restoreLoadedChainReservations() {
+		for (final SavedChainReservation saved : pendingLoadedChainReservations) {
+			final SignalBoundary groupBoundary = boundaries.get(saved.groupBoundaryId);
+			final SignalBoundary guardBoundary = boundaries.get(saved.guardBoundaryId);
+			if (groupBoundary == null || guardBoundary == null) {
+				continue;
+			}
+			final UUID groupId = groupBoundary.getGroup(saved.groupForward);
+			if (groupId == null || !groups.containsKey(groupId)) {
+				continue;
+			}
+			vehicleChainReservations
+					.computeIfAbsent(saved.vehicleId, ignored -> new LinkedHashMap<>())
+					.put(groupId, guardBoundary.id);
+		}
+		pendingLoadedChainReservations.clear();
 	}
 
 	public void saveIfDirty(boolean force) {
@@ -2103,6 +2177,38 @@ public final class EmtraSignalNetwork {
 				array.add(boundary.toJson());
 			}
 			root.add("boundaries", array);
+			if (!vehicleChainReservations.isEmpty()) {
+				final Map<UUID, SavedGroupAnchor> groupAnchors = new HashMap<>();
+				for (final SignalBoundary boundary : boundaries.values()) {
+					final UUID gf = boundary.getGroup(true);
+					if (gf != null) {
+						groupAnchors.putIfAbsent(gf, new SavedGroupAnchor(boundary.id, true));
+					}
+					final UUID gb = boundary.getGroup(false);
+					if (gb != null) {
+						groupAnchors.putIfAbsent(gb, new SavedGroupAnchor(boundary.id, false));
+					}
+				}
+				final JsonArray resArray = new JsonArray();
+				for (final Map.Entry<Long, Map<UUID, UUID>> entry : vehicleChainReservations.entrySet()) {
+					final long vehicleId = entry.getKey();
+					for (final Map.Entry<UUID, UUID> res : entry.getValue().entrySet()) {
+						final SavedGroupAnchor anchor = groupAnchors.get(res.getKey());
+						if (anchor == null || res.getValue() == null) {
+							continue;
+						}
+						final JsonObject obj = new JsonObject();
+						obj.addProperty("vehicleId", vehicleId);
+						obj.addProperty("groupBoundaryId", anchor.boundaryId.toString());
+						obj.addProperty("groupForward", anchor.forward);
+						obj.addProperty("guardBoundaryId", res.getValue().toString());
+						resArray.add(obj);
+					}
+				}
+				if (!resArray.isEmpty()) {
+					root.add("chainReservations", resArray);
+				}
+			}
 			final Path temp = Files.createTempFile(parent, "emtra-signals-", ".tmp");
 			try {
 				Files.writeString(temp, GSON.toJson(root), StandardCharsets.UTF_8);
@@ -2117,6 +2223,30 @@ public final class EmtraSignalNetwork {
 			saveDirty = false;
 		} catch (IOException exception) {
 			EmtraMod.LOGGER.warn("Could not save EMTRA signal boundaries to {}", saveFile, exception);
+		}
+	}
+
+	private static final class SavedGroupAnchor {
+		final UUID boundaryId;
+		final boolean forward;
+
+		SavedGroupAnchor(UUID boundaryId, boolean forward) {
+			this.boundaryId = boundaryId;
+			this.forward = forward;
+		}
+	}
+
+	private static final class SavedChainReservation {
+		final long vehicleId;
+		final UUID groupBoundaryId;
+		final boolean groupForward;
+		final UUID guardBoundaryId;
+
+		SavedChainReservation(long vehicleId, UUID groupBoundaryId, boolean groupForward, UUID guardBoundaryId) {
+			this.vehicleId = vehicleId;
+			this.groupBoundaryId = groupBoundaryId;
+			this.groupForward = groupForward;
+			this.guardBoundaryId = guardBoundaryId;
 		}
 	}
 

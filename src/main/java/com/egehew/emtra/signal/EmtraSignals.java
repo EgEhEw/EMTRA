@@ -61,7 +61,13 @@ public final class EmtraSignals {
 		onSimulatorCreated(simulator, parent != null ? parent : dimensionSaveDir, dimensionSaveDir);
 	}
 
-	public static void onSimulatorCreated(Simulator simulator, Path rootPath, Path dimensionSaveDir) {
+	/**
+	 * Initializes EMTRA signalling and singleplayer saved-clock alignment for {@code simulator}.
+	 *
+	 * @return target {@code currentMillis} to apply to {@code simulator} when a secondary empty dimension
+	 *         loaded at {@code 0L} while the world clock is aligned, or {@code 0L} when no override is needed
+	 */
+	public static long onSimulatorCreated(Simulator simulator, Path rootPath, Path dimensionSaveDir) {
 		final Path normalizedRoot = rootPath.toAbsolutePath().normalize();
 		final Path prevRoot = worldRootPath;
 		if (prevRoot == null || !prevRoot.equals(normalizedRoot)) {
@@ -71,11 +77,30 @@ public final class EmtraSignals {
 			worldSignalMode = loadWorldMode(normalizedRoot.resolve(WORLD_MODE_FILE));
 		}
 
+		// In singleplayer (client environment), resume MTR's virtual clock at the exact saved timestamp so reopening
+		// a world after minutes or hours never triggers MTR's >1h clearVehicles() wipe or 1000ms catch-up bursts.
+		long overrideMillis = 0L;
+		if (EmtraPauseState.isClientEnvironment()) {
+			final long savedMillis = simulator.getCurrentMillis();
+			if (savedMillis > 0L) {
+				final long absorbedGap = EmtraPauseState.alignToSavedMillis(savedMillis, System.currentTimeMillis());
+				if (absorbedGap != Long.MIN_VALUE && Math.abs(absorbedGap) >= 2_000L) {
+					EmtraMod.LOGGER.info(
+							"Resuming saved MTR simulation clock for {} (skipped {}s offline catch-up to preserve exact vehicle positions)",
+							simulator.dimension, absorbedGap / 1000L
+					);
+				}
+			} else if (EmtraPauseState.isClockAlignedForWorld()) {
+				overrideMillis = EmtraPauseState.getEffectiveNowMillis();
+			}
+		}
+
 		final EmtraSignalNetwork network = new EmtraSignalNetwork(dimensionSaveDir.resolve("emtra_signals.json"));
 		network.load();
 		SIMULATORS_BY_DIMENSION.put(simulator.dimension, simulator);
 		NETWORKS_BY_DATA.put(simulator, network);
 		scanMtrSignaledRails(simulator);
+		return overrideMillis;
 	}
 
 	public static void onSimulatorStopped(Simulator simulator) {
@@ -105,11 +130,15 @@ public final class EmtraSignals {
 		worldSignalMode = WorldSignalMode.UNDECIDED;
 	}
 
-	public static void onSimulatorSave(Simulator simulator) {
+	public static void onSimulatorSave(Simulator simulator, boolean useReducedHash) {
 		final EmtraSignalNetwork network = NETWORKS_BY_DATA.get(simulator);
 		if (network != null) {
-			network.saveIfDirty(false);
+			network.saveIfDirty(!useReducedHash);
 		}
+	}
+
+	public static void onSimulatorSave(Simulator simulator) {
+		onSimulatorSave(simulator, true);
 	}
 
 	public static void onDataSync(Data data) {

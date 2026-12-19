@@ -36,11 +36,13 @@ public final class MtrInstancer {
 	private static boolean frameHook;
 	private static int fallbackVbo;
 
-	private static final IdentityHashMap<VertexArray, ArrayList<RenderCallAccessor>> GROUPS = new IdentityHashMap<>(32);
+	/** Single-call buckets store RenderCallAccessor directly; promoted to a pooled ArrayList on the 2nd call. */
+	private static final IdentityHashMap<VertexArray, Object> GROUPS = new IdentityHashMap<>(32);
 	private static final ArrayList<VertexArray> ORDER = new ArrayList<>(32);
 	private static final ArrayList<Layout> LAYOUTS = new ArrayList<>(32);
 	private static final ArrayList<ArrayList<RenderCallAccessor>> LIST_POOL = new ArrayList<>(32);
 	private static final ArrayList<Layout> LAYOUT_POOL = new ArrayList<>(32);
+	private static final int INDIVIDUAL_REMOVE_LIMIT = 64;
 
 	private static ByteBuffer buf;
 	private static boolean broken;
@@ -71,26 +73,37 @@ public final class MtrInstancer {
 			if (!(first instanceof RenderCallAccessor)) return false;
 			MaterialProperties mp0 = ((RenderCallAccessor) first).emtra$vertexArray().materialProperties;
 			if (mp0 == null || mp0.translucent) return false; // draw order matters for translucent batches
-			GROUPS.clear();
-			ORDER.clear();
-			LAYOUTS.clear();
+			// GROUPS, ORDER, LAYOUTS are always cleaned by recycle() after every call.
 			for (int i = 0, n = calls.size(); i < n; i++) {
 				RenderCallAccessor c = (RenderCallAccessor) calls.get(i);
 				VertexArray va = c.emtra$vertexArray();
-				ArrayList<RenderCallAccessor> g = GROUPS.get(va);
-				if (g == null) {
-					g = borrowList();
-					GROUPS.put(va, g);
+				Object existing = GROUPS.get(va);
+				if (existing == null) {
+					GROUPS.put(va, c);
 					ORDER.add(va);
+				} else if (existing instanceof RenderCallAccessor firstCall) {
+					ArrayList<RenderCallAccessor> g = borrowList();
+					g.add(firstCall);
+					g.add(c);
+					GROUPS.put(va, g);
+				} else {
+					@SuppressWarnings("unchecked")
+					ArrayList<RenderCallAccessor> g = (ArrayList<RenderCallAccessor>) existing;
+					g.add(c);
 				}
-				g.add(c);
 			}
 			// Pass 1: write the per-instance data of every instanceable group into one buffer.
 			ByteBuffer b = ensure(0);
 			for (int i = 0, n = ORDER.size(); i < n; i++) {
 				VertexArray va = ORDER.get(i);
-				ArrayList<RenderCallAccessor> g = GROUPS.get(va);
-				Layout layout = g.size() < 2 ? null : layout(va, g);
+				Object entry = GROUPS.get(va);
+				if (entry instanceof RenderCallAccessor) {
+					LAYOUTS.add(null);
+					continue;
+				}
+				@SuppressWarnings("unchecked")
+				ArrayList<RenderCallAccessor> g = (ArrayList<RenderCallAccessor>) entry;
+				Layout layout = layout(va, g);
 				if (layout != null) {
 					b = grow(b, layout.stride * g.size());
 					layout.offset = b.position();
@@ -106,7 +119,15 @@ public final class MtrInstancer {
 			}
 			for (int i = 0, n = ORDER.size(); i < n; i++) {
 				VertexArray va = ORDER.get(i);
-				ArrayList<RenderCallAccessor> g = GROUPS.get(va);
+				Object entry = GROUPS.get(va);
+				if (entry instanceof RenderCallAccessor single) {
+					single.emtra$draw();
+					statDraws++;
+					statCalls++;
+					continue;
+				}
+				@SuppressWarnings("unchecked")
+				ArrayList<RenderCallAccessor> g = (ArrayList<RenderCallAccessor>) entry;
 				Layout layout = LAYOUTS.get(i);
 				if (layout == null) {
 					for (int j = 0, gn = g.size(); j < gn; j++) g.get(j).emtra$draw();
@@ -171,12 +192,20 @@ public final class MtrInstancer {
 	}
 
 	private static void recycle() {
-		for (int i = 0, n = ORDER.size(); i < n; i++) {
-			ArrayList<RenderCallAccessor> g = GROUPS.get(ORDER.get(i));
-			if (g != null) {
+		final int orderSize = ORDER.size();
+		final boolean removeIndividually = orderSize < INDIVIDUAL_REMOVE_LIMIT;
+		for (int i = 0; i < orderSize; i++) {
+			final VertexArray va = ORDER.get(i);
+			final Object entry = removeIndividually ? GROUPS.remove(va) : GROUPS.get(va);
+			if (entry instanceof ArrayList<?> list) {
+				@SuppressWarnings("unchecked")
+				ArrayList<RenderCallAccessor> g = (ArrayList<RenderCallAccessor>) list;
 				g.clear();
 				if (LIST_POOL.size() < 256) LIST_POOL.add(g);
 			}
+		}
+		if (!removeIndividually) {
+			GROUPS.clear();
 		}
 		for (int i = 0, n = LAYOUTS.size(); i < n; i++) {
 			Layout l = LAYOUTS.get(i);
@@ -185,7 +214,6 @@ public final class MtrInstancer {
 				if (LAYOUT_POOL.size() < 256) LAYOUT_POOL.add(l);
 			}
 		}
-		GROUPS.clear();
 		ORDER.clear();
 		LAYOUTS.clear();
 	}

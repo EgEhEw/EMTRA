@@ -30,6 +30,7 @@ import org.mtr.mapping.holder.LightmapTextureManager;
 import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.Vector3d;
 import org.mtr.mapping.mapper.GraphicsHolder;
+import com.egehew.emtra.render.RailRenderCache;
 import org.mtr.mapping.render.shader.ModShaderHandler;
 import org.mtr.mod.Items;
 import org.mtr.mod.block.BlockSignalBase;
@@ -76,7 +77,7 @@ public final class EmtraSignalOverlayRenderer {
 	}
 
 	public static void render() {
-		if (ModShaderHandler.renderingShadows()) {
+		if (RailRenderCache.isShadowPass()) {
 			return;
 		}
 		final MinecraftClient client = MinecraftClient.getInstance();

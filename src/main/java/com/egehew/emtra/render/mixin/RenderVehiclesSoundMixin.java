@@ -8,8 +8,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** See {@link HiddenVehicleSounds}. */
-@Mixin(value = RenderVehicles.class, remap = false)
+/** See {@link HiddenVehicleSounds}. Priority 1100 runs after JCM's RenderVehiclesMixin so JcmCulledSoundPatch sees it. */
+@Mixin(value = RenderVehicles.class, priority = 1100, remap = false)
 public abstract class RenderVehiclesSoundMixin {
 
 	@Inject(method = "render(JLorg/mtr/mapping/holder/Vector3d;)V", at = @At("TAIL"), require = 0, remap = false)

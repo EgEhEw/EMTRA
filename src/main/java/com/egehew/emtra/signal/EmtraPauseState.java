@@ -12,12 +12,52 @@ public final class EmtraPauseState {
 
 	private static final Object LOCK = new Object();
 
+	private static volatile boolean clientEnvironment = false;
+	private static volatile boolean clockAlignedForWorld = false;
 	private static volatile boolean singleplayerPaused = false;
 	private static volatile long pauseStartWallMillis = 0L;
 	private static volatile long accumulatedPausedMillis = 0L;
 	private static volatile boolean justResumedClient = false;
 
 	private EmtraPauseState() {
+	}
+
+	/** Called once during Minecraft client startup so integrated singleplayer worlds preserve exact saved train positions. */
+	public static void markClientEnvironment() {
+		clientEnvironment = true;
+	}
+
+	public static boolean isClientEnvironment() {
+		return clientEnvironment;
+	}
+
+	public static boolean isClockAlignedForWorld() {
+		return clockAlignedForWorld;
+	}
+
+	/**
+	 * Aligns the virtual simulation clock to MTR's saved {@code lastSimulationMillis} when reopening a singleplayer save.
+	 * Eliminates offline wall-clock catch-up storms (including MTR's >1h {@code clearVehicles()} wipe and 1000ms ticks)
+	 * so every train resumes from its exact saved {@code railProgress}, speed, dwell, and diverted path.
+	 *
+	 * @return offline gap in milliseconds that was absorbed (or {@code Long.MIN_VALUE} if not aligned)
+	 */
+	public static long alignToSavedMillis(long savedMillis, long wallNowMillis) {
+		if (savedMillis <= 0L) {
+			return Long.MIN_VALUE;
+		}
+		synchronized (LOCK) {
+			if (clockAlignedForWorld) {
+				return Long.MIN_VALUE;
+			}
+			clockAlignedForWorld = true;
+			final long offlineGap = wallNowMillis - savedMillis;
+			accumulatedPausedMillis = offlineGap;
+			pauseStartWallMillis = 0L;
+			singleplayerPaused = false;
+			justResumedClient = false;
+			return offlineGap;
+		}
 	}
 
 	/**
@@ -96,6 +136,7 @@ public final class EmtraPauseState {
 
 	public static void reset() {
 		synchronized (LOCK) {
+			clockAlignedForWorld = false;
 			singleplayerPaused = false;
 			pauseStartWallMillis = 0L;
 			accumulatedPausedMillis = 0L;

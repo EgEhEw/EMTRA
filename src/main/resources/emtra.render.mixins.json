@@ -71,7 +71,14 @@
     "RenderLiftsModelCacheMixin",
     "PersistentVehicleDataMixin",
     "VehicleExtensionSmoothingMixin",
-    "RenderVehiclesOcclusionMixin"
+    "RenderVehiclesOcclusionMixin",
+    "ModelPropertiesPartDisplayMixin",
+    "JcmBatchedTextRendererMixin",
+    "JcmPidsRendererMixin",
+    "JcmJsonPidsPresetMixin",
+    "JcmTextInfoMixin",
+    "JcmTextComponentMixin",
+    "JcmVanillaTextRendererMixin"
   ],
   "injectors": {
     "defaultRequire": 0

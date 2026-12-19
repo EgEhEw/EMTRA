@@ -297,6 +297,7 @@ public final class RailRenderCache {
 	private static long frameStamp = -1;
 	/** Set by MainRenderer.render HEAD once per frame; without that hook, time-based fallbacks are used. */
 	private static boolean frameHook;
+	private static boolean shadowPass;
 	private static long frameId, cameraFrame = -1, frameNanos;
 	private static double camX, camY, camZ;
 	private static double fwdX, fwdY, fwdZ;
@@ -372,6 +373,12 @@ public final class RailRenderCache {
 		frameHook = true;
 		frameId++;
 		frameNanos = System.nanoTime();
+		shadowPass = ModShaderHandler.renderingShadows();
+	}
+
+	/** Cached per-pass shadow flag for callers running inside MainRenderer.render(). */
+	public static boolean isShadowPass() {
+		return frameHook ? shadowPass : ModShaderHandler.renderingShadows();
 	}
 
 	public static long currentFrameId() {
@@ -557,7 +564,7 @@ public final class RailRenderCache {
 		SAVED.set(pose);
 		final double ox = offset.getXMapped(), oy = offset.getYMapped(), oz = offset.getZMapped();
 		final List<Instance> instances = batch.instances;
-		final boolean shadow = ModShaderHandler.renderingShadows();
+		final boolean shadow = isShadowPass();
 		try {
 			for (int i = 0, n = instances.size(); i < n; i++) {
 				final Instance instance = instances.get(i);

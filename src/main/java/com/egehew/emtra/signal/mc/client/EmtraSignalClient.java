@@ -31,6 +31,7 @@ public final class EmtraSignalClient {
 			return;
 		}
 		initialized = true;
+		EmtraPauseState.markClientEnvironment();
 
 		EmtraSignalClientHooks.trackSelectTrigger = EmtraSignalTargetingClient::trySendSelection;
 		EmtraSignalClientHooks.syncHandler = EmtraSignalClientCache::applySync;

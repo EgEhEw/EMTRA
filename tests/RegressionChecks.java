@@ -8,6 +8,8 @@ import com.egehew.emtra.data.RoutingPathData;
 import com.egehew.emtra.data.SidingMufflerConfig;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.render.FastOcclusionMath;
+import com.egehew.emtra.render.JcmCulledSoundPatch;
+import com.egehew.emtra.render.JcmPidsCache;
 import com.egehew.emtra.render.PidsTextPatch;
 import com.egehew.emtra.render.SparseOcclusionCache;
 import com.egehew.emtra.render.VehicleSeatMath;
@@ -55,6 +57,8 @@ public final class RegressionChecks {
         testProviderConfig();
         testMixinTargets();
         testPidsTextBatch();
+        testJcmCulledSoundPatch();
+        testJcmPidsCache();
         testCreateSignalling();
         testSignalAspectConfig();
         testSingleplayerPauseClock();
@@ -64,6 +68,7 @@ public final class RegressionChecks {
         testSeatFloorSafeguard();
         testVehicleStopSmoothing();
         testDoorClosingReservationLock();
+        testSaveReloadClockAndLargeTickSignals();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -796,30 +801,148 @@ public final class RegressionChecks {
     }
 
     private static void testPidsTextBatch() throws Exception {
-        final String descriptor = "(Ljava/lang/String;IIIZI)V";
+        final String strDesc = "(Ljava/lang/String;IIIZI)V";
+        final String mutDesc = "(Lorg/mtr/mapping/holder/MutableText;IIIZI)V";
+        final String ordDesc = "(Lorg/mtr/mapping/holder/OrderedText;IIIZI)V";
         final ClassNode holder = new ClassNode();
         try (var stream = RegressionChecks.class.getResourceAsStream("/org/mtr/mapping/mapper/GraphicsHolder.class")) {
             new ClassReader(Objects.requireNonNull(stream)).accept(holder, 0);
         }
-        final MethodNode original = holder.methods.stream()
-                .filter(method -> method.name.equals("drawText") && method.desc.equals(descriptor)).findFirst().orElseThrow();
-        final int originalSize = original.instructions.size();
-        final MethodNode bridge = new MethodNode(Opcodes.ACC_PUBLIC, "emtra$drawPidsText", descriptor, null, null);
-        holder.methods.add(bridge);
-        check(PidsTextPatch.apply(holder), "Recognize MTR's String drawText method");
-        new Analyzer<>(new BasicVerifier()).analyze(holder.name, bridge);
-        check(original.instructions.size() == originalSize, "Keep MTR's original text entry point intact");
-        int bufferReads = 0, fontCalls = 0, fallbacks = 0, otherVoidCalls = 0;
-        for (AbstractInsnNode insn : bridge.instructions) {
-            if (insn instanceof FieldInsnNode field && field.name.equals("vertexConsumerProvider")) bufferReads++;
-            if (insn instanceof MethodInsnNode call) {
-                if (call.desc.startsWith("(Ljava/lang/String;FFIZLorg/joml/Matrix4f;")) fontCalls++;
-                if (call.owner.equals(holder.name) && call.name.equals("drawText")) fallbacks++;
-                else if (call.desc.endsWith(")V")) otherVoidCalls++;
-            }
+        final Map<String, Integer> originalSizes = new HashMap<>();
+        for (final String desc : List.of(strDesc, mutDesc, ordDesc)) {
+            final MethodNode original = holder.methods.stream()
+                    .filter(method -> method.name.equals("drawText") && method.desc.equals(desc)).findFirst().orElseThrow();
+            originalSizes.put(desc, original.instructions.size());
         }
-        check(bufferReads == 2 && fontCalls == 1, "Use the world buffer and MTR's original font call");
-        check(fallbacks == 1 && otherVoidCalls == 0, "World text leaves flushing to the engine and GUI text keeps its original path");
+        final MethodNode bridgeStr = new MethodNode(Opcodes.ACC_PUBLIC, "emtra$drawPidsText", strDesc, null, null);
+        final MethodNode bridgeMut = new MethodNode(Opcodes.ACC_PUBLIC, "emtra$drawPidsText", mutDesc, null, null);
+        final MethodNode bridgeOrd = new MethodNode(Opcodes.ACC_PUBLIC, "emtra$drawPidsText", ordDesc, null, null);
+        final MethodNode canBatch = new MethodNode(Opcodes.ACC_PUBLIC, "emtra$canBatchWorldText", "()Z", null, null);
+        holder.methods.addAll(List.of(bridgeStr, bridgeMut, bridgeOrd, canBatch));
+
+        check(PidsTextPatch.apply(holder), "Recognize MTR's String, MutableText, and OrderedText drawText methods");
+
+        for (final MethodNode bridge : List.of(bridgeStr, bridgeMut, bridgeOrd)) {
+            new Analyzer<>(new BasicVerifier()).analyze(holder.name, bridge);
+            final MethodNode original = holder.methods.stream()
+                    .filter(method -> method.name.equals("drawText") && method.desc.equals(bridge.desc)).findFirst().orElseThrow();
+            check(original.instructions.size() == originalSizes.get(bridge.desc), "Keep MTR's original drawText intact: " + bridge.desc);
+            int bufferReads = 0, fontCalls = 0, fallbacks = 0, otherVoidCalls = 0;
+            for (AbstractInsnNode insn : bridge.instructions) {
+                if (insn instanceof FieldInsnNode field && field.name.equals("vertexConsumerProvider")) bufferReads++;
+                if (insn instanceof MethodInsnNode call) {
+                    if (call.desc.contains("FFIZLorg/joml/Matrix4f;")) fontCalls++;
+                    if (call.owner.equals(holder.name) && call.name.equals("drawText") && call.desc.equals(bridge.desc)) fallbacks++;
+                    else if (call.desc.endsWith(")V")) otherVoidCalls++;
+                }
+            }
+            check(bufferReads == 2 && fontCalls == 1, "Use world buffer and original font call for " + bridge.desc);
+            check(fallbacks == 1 && otherVoidCalls == 0, "World text skips per-call flush and GUI keeps fallback for " + bridge.desc);
+        }
+
+        new Analyzer<>(new BasicVerifier()).analyze(holder.name, canBatch);
+        int fieldChecks = 0;
+        for (AbstractInsnNode insn : canBatch.instructions) {
+            if (insn instanceof FieldInsnNode) fieldChecks++;
+        }
+        check(fieldChecks == 3, "emtra$canBatchWorldText checks matrixStack, drawContext, and vertexConsumerProvider");
+    }
+
+    private static void testJcmCulledSoundPatch() throws Exception {
+        final ClassNode renderVehicles = new ClassNode();
+        renderVehicles.version = Opcodes.V17;
+        renderVehicles.access = Opcodes.ACC_PUBLIC;
+        renderVehicles.name = "org/mtr/mod/render/RenderVehicles";
+        renderVehicles.superName = "java/lang/Object";
+
+        final MethodNode jcmHandler = new MethodNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
+                "handler$zbf000$jsblock$playCulledVehicleMotorSound", "(I)V", null, null);
+        final AnnotationNode merged = new AnnotationNode("Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;");
+        merged.values = List.of("mixin", "com.lx862.jcm.mixin.mtrpatch.RenderVehiclesMixin");
+        jcmHandler.visibleAnnotations = new ArrayList<>(List.of(merged));
+        final LabelNode skip = new LabelNode();
+        jcmHandler.instructions.add(new VarInsnNode(Opcodes.ILOAD, 0));
+        jcmHandler.instructions.add(new JumpInsnNode(Opcodes.IFEQ, skip));
+        jcmHandler.instructions.add(new InsnNode(Opcodes.RETURN));
+        jcmHandler.instructions.add(skip);
+        jcmHandler.instructions.add(new FrameNode(Opcodes.F_SAME, 0, null, 0, null));
+        jcmHandler.instructions.add(new InsnNode(Opcodes.RETURN));
+        jcmHandler.maxStack = 1;
+        jcmHandler.maxLocals = 1;
+
+        final MethodNode unrelated = new MethodNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
+                "handler$zbf000$jsblock$hideRidingTrain", "()V", null, null);
+        unrelated.visibleAnnotations = new ArrayList<>(List.of(merged));
+        unrelated.instructions.add(new InsnNode(Opcodes.RETURN));
+        unrelated.maxStack = 0;
+        unrelated.maxLocals = 0;
+
+        renderVehicles.methods.add(jcmHandler);
+        renderVehicles.methods.add(unrelated);
+
+        check(JcmCulledSoundPatch.apply(renderVehicles), "JcmCulledSoundPatch finds and guards JCM culled motor sound handler");
+        new Analyzer<>(new BasicVerifier()).analyze(renderVehicles.name, jcmHandler);
+        final int sizeAfterFirst = jcmHandler.instructions.size();
+        check(JcmCulledSoundPatch.apply(renderVehicles), "JcmCulledSoundPatch is idempotent");
+        check(jcmHandler.instructions.size() == sizeAfterFirst, "Second apply does not duplicate guard instructions");
+        check(unrelated.instructions.size() == 1, "Unrelated JCM handlers remain untouched");
+
+        int guardCalls = 0;
+        for (AbstractInsnNode insn : jcmHandler.instructions) {
+            if (insn instanceof MethodInsnNode call && call.name.equals("handlesCulledMotorSounds")) guardCalls++;
+        }
+        check(guardCalls == 1, "Guarded handler delegates active check to HiddenVehicleSounds.handlesCulledMotorSounds");
+    }
+
+    private static void testJcmPidsCache() {
+        JcmPidsCache.clear();
+        final Object presetA = new Object();
+        final Object presetB = new Object();
+        final Route route = new Route(TransportMode.TRAIN, DATA);
+        final ObjectArrayList<org.mtr.core.operation.ArrivalResponse> arrivals1 = new ObjectArrayList<>();
+        arrivals1.add(new org.mtr.core.operation.ArrivalResponse("Central", 1000L, 1000L, 0L, true, 0L, 6, route, PRIMARY));
+        arrivals1.add(new org.mtr.core.operation.ArrivalResponse("Airport", 2000L, 2000L, 0L, true, 1L, 6, route, PRIMARY));
+
+        final String[] custom = new String[]{"", ""};
+        final boolean[] hidden = new boolean[]{false, false};
+        final List<String> list1 = List.of("comp1", "comp2");
+
+        check(JcmPidsCache.get(presetA, arrivals1, custom, hidden, 0, 0, 120, 60, 2, false) == null,
+                "Cold JcmPidsCache returns null");
+        JcmPidsCache.put(presetA, arrivals1, custom, hidden, 0, 0, 120, 60, 2, false, list1);
+        check(JcmPidsCache.get(presetA, arrivals1, custom, hidden, 0, 0, 120, 60, 2, false) == list1,
+                "Warm JcmPidsCache returns exact cached list for identical inputs");
+        check(JcmPidsCache.get(presetB, arrivals1, custom, hidden, 0, 0, 120, 60, 2, false) == null,
+                "Distinct presets do not collide in JcmPidsCache");
+
+        // Mutating caller's arrays must not silently corrupt the cached entry.
+        final String[] customMut = new String[]{"Delay", ""};
+        check(JcmPidsCache.get(presetA, arrivals1, customMut, hidden, 0, 0, 120, 60, 2, false) == null,
+                "Custom message change invalidates JcmPidsCache on Frame 0");
+        final boolean[] hiddenMut = new boolean[]{true, false};
+        check(JcmPidsCache.get(presetA, arrivals1, custom, hiddenMut, 0, 0, 120, 60, 2, false) == null,
+                "Row hidden change invalidates JcmPidsCache on Frame 0");
+        check(JcmPidsCache.get(presetA, arrivals1, custom, hidden, 0, 0, 120, 60, 2, true) == null,
+                "hidePlatform toggle invalidates JcmPidsCache on Frame 0");
+
+        // Destination and varying car-count changes invalidate immediately.
+        final ObjectArrayList<org.mtr.core.operation.ArrivalResponse> arrivalsDest = new ObjectArrayList<>();
+        arrivalsDest.add(new org.mtr.core.operation.ArrivalResponse("Harbor", 1000L, 1000L, 0L, true, 0L, 0, route, PRIMARY));
+        arrivalsDest.add(new org.mtr.core.operation.ArrivalResponse("Airport", 2000L, 2000L, 0L, true, 1L, 0, route, PRIMARY));
+        check(JcmPidsCache.get(presetA, arrivalsDest, custom, hidden, 0, 0, 120, 60, 2, false) == null,
+                "Destination change invalidates JcmPidsCache on Frame 0");
+
+        final VehicleCar dummyCar = new VehicleCar("test_car", 20, 3, 2, 2, 0, 0);
+        final ObjectArrayList<VehicleCar> oneCar = new ObjectArrayList<>(List.of(dummyCar));
+        final ObjectArrayList<VehicleCar> twoCars = new ObjectArrayList<>(List.of(dummyCar, dummyCar));
+        final org.mtr.core.operation.ArrivalResponse a1 = new org.mtr.core.operation.ArrivalResponse("Central", 1000L, 1000L, 0L, true, 0L, 0, route, PRIMARY);
+        a1.setCarDetails(oneCar);
+        final org.mtr.core.operation.ArrivalResponse a2 = new org.mtr.core.operation.ArrivalResponse("Airport", 2000L, 2000L, 0L, true, 1L, 0, route, PRIMARY);
+        a2.setCarDetails(twoCars);
+        final ObjectArrayList<org.mtr.core.operation.ArrivalResponse> arrivals2 = new ObjectArrayList<>(List.of(a1, a2));
+        check(JcmPidsCache.get(presetA, arrivals2, custom, hidden, 0, 0, 120, 60, 2, false) == null,
+                "Varying car count invalidates JcmPidsCache immediately (triggers CycleComponent)");
+        JcmPidsCache.clear();
     }
 
     private static ClassNode readClass(Class<?> type) throws Exception {
@@ -1349,6 +1472,134 @@ public final class RegressionChecks {
                 "Stopped vehicle with doors reopening must NOT reserve exit path");
         check(!EmtraSignals.hasActiveSimulators(),
                 "Headless environment reports no active simulators before simulator startup");
+    }
+
+    private static void testSaveReloadClockAndLargeTickSignals() throws Exception {
+        // 1. Offline singleplayer save-reload clock alignment absorbs multi-hour gaps cleanly.
+        EmtraPauseState.reset();
+        check(EmtraPauseState.alignToSavedMillis(0L, 10_000_000L) == Long.MIN_VALUE,
+                "Brand-new world (savedMillis == 0) does not alter simulation clock");
+        check(!EmtraPauseState.isClockAlignedForWorld(), "Clock remains unaligned for brand-new world");
+
+        final long savedAt = 1_700_000_000_000L;
+        final long reopenedAt = savedAt + 7_140_000L; // 1h59m offline (same as MTR >1h clearVehicles threshold)
+        final long absorbed = EmtraPauseState.alignToSavedMillis(savedAt, reopenedAt);
+        check(absorbed == 7_140_000L, "alignToSavedMillis absorbs exact 1h59m offline gap");
+        check(EmtraPauseState.isClockAlignedForWorld(), "Clock is marked aligned for this world");
+        check(EmtraPauseState.getEffectiveNowMillis(reopenedAt) == savedAt,
+                "First tick after reopening sees 0ms diff (zero catch-up, zero clearVehicles wipe)");
+        check(EmtraPauseState.getEffectiveNowMillis(reopenedAt + 50L) == savedAt + 50L,
+                "Simulation clock advances normally 1:1 after reload");
+        // Second call (e.g. from the_end / the_nether) does not overwrite the overworld alignment.
+        check(EmtraPauseState.alignToSavedMillis(savedAt + 5L, reopenedAt + 5L) == Long.MIN_VALUE,
+                "Subsequent dimensions keep the world's aligned virtual clock");
+        // Pausing after reload still accumulates cleanly on top of offline gap.
+        EmtraPauseState.pollClientPaused(true, reopenedAt + 1000L);
+        check(EmtraPauseState.getEffectiveNowMillis(reopenedAt + 60_000L) == savedAt + 1000L,
+                "Singleplayer ESC pause freezes clock on top of offline-aligned baseline");
+        EmtraPauseState.pollClientPaused(false, reopenedAt + 61_000L);
+        check(EmtraPauseState.getEffectiveNowMillis(reopenedAt + 61_000L) == savedAt + 1000L,
+                "Unpausing resumes seamlessly from exact pre-pause millisecond");
+        EmtraPauseState.reset();
+
+        // 2. Step-guard distance protects signals during MTR's 1000ms catch-up ticks while preserving normal 50ms behavior.
+        final double guard50ms = EmtraSignalNetwork.computeStepGuardDistance(0.020, 0.000001, 50L);
+        check(guard50ms > 3.0 && guard50ms < 6.0,
+                "Normal 50ms tick step guard stays under 6m entry reservation limit (got " + guard50ms + ")");
+        final double guard1000ms = EmtraSignalNetwork.computeStepGuardDistance(0.025, 0.000002, 1000L);
+        check(guard1000ms >= 28.0,
+                "1000ms catch-up tick at 25m/s expands step guard past full 1s travel distance (got " + guard1000ms + ")");
+        check(EmtraSignalNetwork.computeStepGuardDistance(0.0, 0.0, 1000L) == 0.0,
+                "Zero speed and zero acceleration yield 0 step guard");
+        check(EmtraSignalNetwork.computeStepGuardDistance(0.025, 0.000002, 0L) == 0.0,
+                "Zero tick delta yields 0 step guard");
+
+        // 3. Large-tick (1000ms) scout reserves a signal 10m ahead so a second train in the same tick stops cleanly.
+        final Data sigData = new Data() {};
+        final Position p0 = new Position(0, 0, 0);
+        final Position p1 = new Position(50, 0, 0);
+        final Position p2 = new Position(100, 0, 0);
+        final Rail r1 = Rail.newRail(p0, Angle.E, p1, Angle.W, Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, true, false, false, TransportMode.TRAIN);
+        final Rail r2 = Rail.newRail(p1, Angle.E, p2, Angle.W, Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, true, false, false, TransportMode.TRAIN);
+        sigData.rails.add(r1);
+        sigData.rails.add(r2);
+        sigData.sync();
+
+        final Path tempFile = Files.createTempFile("emtra-sig-test-", ".json");
+        try {
+            final EmtraSignalNetwork net = new EmtraSignalNetwork(tempFile);
+            net.upsertSignalBox(1001L, p0, p1, 20.0, true, SignalType.CROSS_SIGNAL, false);
+            net.upsertSignalBox(1002L, p1, p2, 10.0, true, SignalType.ENTRY_SIGNAL, false);
+
+            final PathData pd1 = new PathData(r1, 0, 0, 0, 0, r1.railMath.getLength(), p0, Angle.E, p1, Angle.W);
+            final PathData pd2 = new PathData(r2, 0, 0, 0, r1.railMath.getLength(), r1.railMath.getLength() + r2.railMath.getLength(), p1, Angle.E, p2, Angle.W);
+            final ObjectArrayList<PathData> trainPath = new ObjectArrayList<>(List.of(pd1, pd2));
+            PathData.writePathCache(trainPath, sigData, TransportMode.TRAIN);
+
+            final Siding sigSiding = new Siding(p0, p1, 10, TransportMode.TRAIN, sigData);
+            final LargeTickTestVehicle v1 = new LargeTickTestVehicle(101L, sigSiding, sigData, trainPath, 4.0, 0.025);
+            final LargeTickTestVehicle v2 = new LargeTickTestVehicle(102L, sigSiding, sigData, trainPath, 2.0, 0.025);
+
+            // Simulate a 1000ms tick: v1 is 16m before CROSS_SIGNAL (at 20.0) moving at 25m/s (> normal 12m chain cap!).
+            // Without step-guard scaling, v1 would NOT reserve the chain and v2 would ALSO get GREEN in the same tick!
+            net.beginTick(sigData, 1000L);
+            net.beginTickExplicit(sigData, List.of(v1, v2), v -> ((LargeTickTestVehicle) v).prog);
+            final double dist1 = net.scout(v1, v1.prog, 15.0, 100.0, true, false);
+            check(dist1 < 0.0, "First train clears CROSS_SIGNAL and reserves chain across 1000ms step");
+            final double dist2 = net.scout(v2, v2.prog, 15.0, 100.0, true, false);
+            check(dist2 >= 0.0, "Second train in the SAME 1000ms tick is blocked by first train's reservation (dist2=" + dist2 + ")");
+            check(net.getActiveReservationCount() >= 2, "Chain reservation holds both intermediate and exit blocks");
+
+            // 4. Chain reservations persist across emtra_signals.json save/load and re-lock blocks on reload!
+            net.saveIfDirty(true);
+            final EmtraSignalNetwork reloaded = new EmtraSignalNetwork(tempFile);
+            reloaded.load();
+            reloaded.beginTickExplicit(sigData, List.of(v1, v2), v -> ((LargeTickTestVehicle) v).prog);
+            final double dist2Reloaded = reloaded.scout(v2, v2.prog, 15.0, 100.0, true, false);
+            check(dist2Reloaded >= 0.0, "Restored chain reservation from disk still blocks second train immediately after reload");
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
+    }
+
+    private static final class LargeTickTestVehicle extends Vehicle implements com.egehew.emtra.duck.ISignalVehicle {
+        final double prog;
+        final double spd;
+
+        LargeTickTestVehicle(long id, Siding siding, Data data, ObjectArrayList<PathData> path, double prog, double spd) {
+            super(extraFor(path), siding, TransportMode.TRAIN, data);
+            try {
+                Field idField = org.mtr.core.generated.data.NameColorDataBaseSchema.class.getDeclaredField("id");
+                idField.setAccessible(true);
+                idField.setLong(this, id);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+            this.prog = prog;
+            this.spd = spd;
+        }
+
+        private static VehicleExtraData extraFor(ObjectArrayList<PathData> path) {
+            JsonObject json = new JsonObject();
+            JsonArray arr = new JsonArray();
+            for (PathData pd : path) {
+                JsonObject pdJson = new JsonObject();
+                pd.serializeData(new JsonWriter(pdJson));
+                arr.add(pdJson);
+            }
+            json.add("path", arr);
+            json.addProperty("acceleration", 0.000002);
+            json.addProperty("deceleration", 0.000002);
+            return new VehicleExtraData(new JsonReader(json));
+        }
+
+        @Override public boolean getIsOnRoute() { return true; }
+        @Override public double emtra$sigGetRailProgress() { return prog; }
+        @Override public double emtra$sigGetSpeed() { return spd; }
+        @Override public TransportMode emtra$sigGetTransportMode() { return TransportMode.TRAIN; }
+        @Override public boolean emtra$sigIsCurrentlyManual() { return false; }
+        @Override public double emtra$sigGetPathStoppingPoint() { return 100.0; }
+        @Override public void emtra$sigClearStoppingCooldown() {}
     }
 
     private static void check(boolean ok, String description) {

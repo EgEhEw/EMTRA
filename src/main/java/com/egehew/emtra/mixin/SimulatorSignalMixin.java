@@ -4,6 +4,7 @@ import com.egehew.emtra.signal.EmtraPauseState;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
 import com.egehew.emtra.signal.SignalConfig;
+import org.mtr.core.data.Data;
 import org.mtr.core.servlet.MessageQueue;
 import org.mtr.core.servlet.OperationProcessor;
 import org.mtr.core.servlet.QueueObject;
@@ -20,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.nio.file.Path;
 
 @Mixin(value = Simulator.class, remap = false)
-public abstract class SimulatorSignalMixin {
+public abstract class SimulatorSignalMixin extends Data {
 
 	@Shadow
 	private boolean autoSave;
@@ -73,7 +74,10 @@ public abstract class SimulatorSignalMixin {
 
 	@Inject(method = "<init>", at = @At("TAIL"))
 	private void emtra$onSimulatorInit(String dimension, String[] dimensions, Path rootPath, boolean threadedFileLoading, CallbackInfo ci) {
-		EmtraSignals.onSimulatorCreated((Simulator) (Object) this, rootPath, rootPath.resolve(dimension));
+		final long overrideMillis = EmtraSignals.onSimulatorCreated((Simulator) (Object) this, rootPath, rootPath.resolve(dimension));
+		if (overrideMillis > 0L) {
+			setCurrentMillis(overrideMillis);
+		}
 	}
 
 	@Inject(method = "instantDeployDepots", at = @At("TAIL"))
@@ -100,7 +104,7 @@ public abstract class SimulatorSignalMixin {
 		final Simulator self = (Simulator) (Object) this;
 		final EmtraSignalNetwork network = EmtraSignals.getNetwork(self);
 		if (network != null) {
-			network.beginTick(self);
+			network.beginTick(self, millisElapsed);
 		}
 	}
 
@@ -125,7 +129,7 @@ public abstract class SimulatorSignalMixin {
 
 	@Inject(method = "save(Z)V", at = @At("TAIL"))
 	private void emtra$onSimulatorSave(boolean useReducedHash, CallbackInfo ci) {
-		EmtraSignals.onSimulatorSave((Simulator) (Object) this);
+		EmtraSignals.onSimulatorSave((Simulator) (Object) this, useReducedHash);
 	}
 
 	@Inject(method = "stop", at = @At("TAIL"))

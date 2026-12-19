@@ -7,6 +7,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 
 /**
@@ -19,9 +21,7 @@ public abstract class ModShaderHandlerMixin {
 	@Unique
 	private static volatile boolean emtra$irisChecked;
 	@Unique
-	private static Object emtra$irisApi;
-	@Unique
-	private static Method emtra$isRenderingShadowPass;
+	private static MethodHandle emtra$isRenderingShadowPass;
 
 	@Inject(method = "renderingShadows", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
 	private static void emtra$fastRenderingShadows(CallbackInfoReturnable<Boolean> cir) {
@@ -32,18 +32,19 @@ public abstract class ModShaderHandlerMixin {
 		if (!emtra$irisChecked) {
 			try {
 				final Class<?> apiClass = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
-				emtra$irisApi = apiClass.getMethod("getInstance").invoke(null);
-				emtra$isRenderingShadowPass = apiClass.getMethod("isRenderingShadowPass");
+				final Object api = apiClass.getMethod("getInstance").invoke(null);
+				final Method method = apiClass.getMethod("isRenderingShadowPass");
+				emtra$isRenderingShadowPass = MethodHandles.publicLookup().unreflect(method).bindTo(api);
 			} catch (Throwable ignored) {
-				emtra$irisApi = null;
 				emtra$isRenderingShadowPass = null;
 			} finally {
 				emtra$irisChecked = true;
 			}
 		}
-		if (emtra$irisApi != null && emtra$isRenderingShadowPass != null) {
+		final MethodHandle handle = emtra$isRenderingShadowPass;
+		if (handle != null) {
 			try {
-				cir.setReturnValue((Boolean) emtra$isRenderingShadowPass.invoke(emtra$irisApi));
+				cir.setReturnValue((boolean) handle.invokeExact());
 			} catch (Throwable ignored) {
 			}
 		}

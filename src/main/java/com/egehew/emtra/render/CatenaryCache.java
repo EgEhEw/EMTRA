@@ -53,15 +53,15 @@ import java.util.function.BiConsumer;
 public final class CatenaryCache {
 
 	/** Geometry of MSD RigidCatenaryMath/CatenaryMath is immutable; keep GPU VBOs warm and rely on LightEvents for lighting. */
-	private static final long RECAPTURE_NANOS = 60_000_000_000L;
-	private static final long FORGET_NANOS = 30_000_000_000L;
+	private static final long RECAPTURE_NANOS = 120_000_000_000L;
+	private static final long FORGET_NANOS = 90_000_000_000L;
 	private static final long BAN_NANOS = 30_000_000_000L;
-	/** Per-frame GPU upload budget so entering a tunnel never stalls the render thread with dozens of VBO builds in 1 frame. */
-	private static final int MAX_BUILDS_PER_FRAME = 2;
-	private static final long MAX_BUILD_NANOS_PER_FRAME = 1_000_000L; // 1.0 ms cap
-	private static final int MAX_RECAPTURES_PER_FRAME = 2;
+	/** Per-frame GPU upload budget (1 catenary/frame = 150+ catenaries/sec at high FPS, halving worst-case VBO stutter). */
+	private static final int MAX_BUILDS_PER_FRAME = 1;
+	private static final long MAX_BUILD_NANOS_PER_FRAME = 500_000L; // 0.5 ms cap
+	private static final int MAX_RECAPTURES_PER_FRAME = 1;
 	/** Fallback poll; light changes normally arrive through LightEvents within a frame. */
-	private static final long LIGHT_CHECK_NANOS = 2_000_000_000L;
+	private static final long LIGHT_CHECK_NANOS = 5_000_000_000L;
 	/** A rise in sky light is accepted only once it stayed this long (missing light data briefly reads as 15). */
 	private static final long SKY_RAISE_NANOS = 3_000_000_000L;
 
@@ -73,6 +73,7 @@ public final class CatenaryCache {
 		final List<int[]> attributes = new ArrayList<>();
 		final List<int[]> lightPositions = new ArrayList<>();
 		final Map<Long, Integer> lightIndex = new HashMap<>();
+		BlockPos[] lightBlockPositions;
 		Identifier texture;
 		int scheduled, executed;
 		boolean failed;
@@ -218,9 +219,9 @@ public final class CatenaryCache {
 		return !shadowPass && buildsThisFrame < MAX_BUILDS_PER_FRAME && buildNanosThisFrame < MAX_BUILD_NANOS_PER_FRAME;
 	}
 
-	private static boolean buildBudgeted(Entry entry, Capture capture, long now) {
+	private static boolean buildBudgeted(Entry entry, Capture capture, long now, int[] precomputedLights) {
 		final long start = System.nanoTime();
-		final boolean ok = build(entry, capture, now);
+		final boolean ok = build(entry, capture, now, precomputedLights);
 		buildsThisFrame++;
 		buildNanosThisFrame += Math.max(0L, System.nanoTime() - start);
 		return ok;
@@ -237,7 +238,7 @@ public final class CatenaryCache {
 			return false;
 		}
 		refreshFrameBudget();
-		final boolean shadowPass = ModShaderHandler.renderingShadows();
+		final boolean shadowPass = RailRenderCache.isShadowPass();
 		final long now = System.nanoTime();
 		sweep(now);
 		Entry entry = CACHE.get(math);
@@ -261,7 +262,7 @@ public final class CatenaryCache {
 			}
 			if (canBuildThisFrame(shadowPass)) {
 				entry.pending = null;
-				if (!buildBudgeted(entry, pending, now)) {
+				if (!buildBudgeted(entry, pending, now, null)) {
 					entry.release();
 					entry.bannedUntil = now + BAN_NANOS;
 					return false;
@@ -274,7 +275,8 @@ public final class CatenaryCache {
 			if (canBuildThisFrame(false)) {
 				entry.lightChecked = now + (System.identityHashCode(math) & 0xFF) * 1_000_000L;
 				entry.lightEpoch = LightEvents.current();
-				if (!Arrays.equals(filteredLights(entry, entry.built, now), entry.lights) && !buildBudgeted(entry, entry.built, now)) {
+				final int[] updatedLights = filteredLights(entry, entry.built, now);
+				if (!Arrays.equals(updatedLights, entry.lights) && !buildBudgeted(entry, entry.built, now, updatedLights)) {
 					entry.release();
 					entry.bannedUntil = now + BAN_NANOS;
 					return false;
@@ -399,14 +401,14 @@ public final class CatenaryCache {
 
 	// ---- models ----
 
-	private static boolean build(Entry entry, Capture capture, long now) {
+	private static boolean build(Entry entry, Capture capture, long now, int[] precomputedLights) {
 		try {
 			if (mapping == null) {
 				final Field field = OptimizedModel.class.getDeclaredField("DEFAULT_MAPPING");
 				field.setAccessible(true);
 				mapping = (VertexAttributeMapping) field.get(null);
 			}
-			final int[] lights = filteredLights(entry, capture, now);
+			final int[] lights = precomputedLights != null ? precomputedLights : filteredLights(entry, capture, now);
 			final double[] first = capture.quads.get(0);
 			final double originX = Math.floor(first[0]), originY = Math.floor(first[1]), originZ = Math.floor(first[2]);
 			// One mesh per (color, light): MTR models take color and light per draw.
@@ -552,17 +554,31 @@ public final class CatenaryCache {
 	}
 
 	private static int[] readLights(Capture capture) {
-		final int[] lights = new int[capture.lightPositions.size()];
+		final int count = capture.lightPositions.size();
+		final int[] lights = new int[count];
 		Arrays.fill(lights, Integer.MIN_VALUE);
+		if (count == 0) {
+			return lights;
+		}
 		try {
 			final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
 			if (world == null) {
 				return lights;
 			}
-			for (int i = 0; i < lights.length; i++) {
-				final int[] p = capture.lightPositions.get(i);
-				final BlockPos pos = new BlockPos(p[0], p[1], p[2]);
-				lights[i] = LightmapTextureManager.pack(world.getLightLevel(LightType.getBlockMapped(), pos), world.getLightLevel(LightType.getSkyMapped(), pos));
+			BlockPos[] positions = capture.lightBlockPositions;
+			if (positions == null || positions.length != count) {
+				positions = new BlockPos[count];
+				for (int i = 0; i < count; i++) {
+					final int[] p = capture.lightPositions.get(i);
+					positions[i] = new BlockPos(p[0], p[1], p[2]);
+				}
+				capture.lightBlockPositions = positions;
+			}
+			final LightType blockType = LightType.getBlockMapped();
+			final LightType skyType = LightType.getSkyMapped();
+			for (int i = 0; i < count; i++) {
+				final BlockPos pos = positions[i];
+				lights[i] = LightmapTextureManager.pack(world.getLightLevel(blockType, pos), world.getLightLevel(skyType, pos));
 			}
 		} catch (Throwable ignored) {
 		}

@@ -103,7 +103,7 @@ public final class StationSignRendering {
 				final ClientChunkManager chunks = world.getChunkManager();
 				final BlockRenderView lightView = BlockRenderView.cast(world);
 				final Vector3d cameraPos = client.getGameRendererMapped().getCamera().getPos();
-				final Vector3d camera = OptimizedRenderer.renderingShadows() ? null : cameraPos;
+				final Vector3d camera = RailRenderCache.isShadowPass() ? null : cameraPos;
 				final int maxDist = EmtraClientConfig.STATION_SIGN_RENDER_DISTANCE;
 				final double maxDistSq = maxDist > 0 ? (double) maxDist * maxDist : Double.POSITIVE_INFINITY;
 				final double camX = cameraPos.getXMapped();

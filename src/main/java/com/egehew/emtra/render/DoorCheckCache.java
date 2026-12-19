@@ -23,6 +23,12 @@ public final class DoorCheckCache {
 	private static final Pending[] STACK = new Pending[MAX_DEPTH];
 	private static int depth;
 
+	private static boolean frameActive;
+	private static long frameNanos;
+	private static Object frameWorldData;
+	private static PositionAndRotation lastPose;
+	private static double lastCp, lastSp, lastCy, lastSy, lastPx, lastPy, lastPz;
+
 	static {
 		for (int i = 0; i < TABLE_SIZE; i++) {
 			TABLE[i] = new Slot();
@@ -34,6 +40,11 @@ public final class DoorCheckCache {
 
 	public static void beginFrame() {
 		depth = 0;
+		frameActive = true;
+		frameNanos = System.nanoTime();
+		final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
+		frameWorldData = world == null ? null : world.data;
+		lastPose = null;
 	}
 
 	/**
@@ -43,11 +54,25 @@ public final class DoorCheckCache {
 		if (doorValue > 0.0) {
 			return -1;
 		}
-		final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
-		if (world == null || doorway == null || pose == null) {
+		if (doorway == null || pose == null) {
 			return 0;
 		}
-		final Object worldData = world.data;
+		final Object worldData;
+		final long now;
+		if (frameActive) {
+			worldData = frameWorldData;
+			if (worldData == null) {
+				return 0;
+			}
+			now = frameNanos;
+		} else {
+			final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
+			if (world == null) {
+				return 0;
+			}
+			worldData = world.data;
+			now = System.nanoTime();
+		}
 
 		final double dMinX = doorway.getMinXMapped();
 		final double dMaxX = doorway.getMaxXMapped();
@@ -55,11 +80,34 @@ public final class DoorCheckCache {
 		final double dMinZ = doorway.getMinZMapped();
 		final double dMaxZ = doorway.getMaxZMapped();
 
-		final float pitch = (float) pose.pitch;
-		final float yaw = (float) pose.yaw;
-		final double cp = Math.cos(pitch), sp = Math.sin(pitch);
-		final double cy = Math.cos(yaw), sy = Math.sin(yaw);
-		final double px = pose.position.x, py = pose.position.y, pz = pose.position.z;
+		final double cp, sp, cy, sy, px, py, pz;
+		if (pose == lastPose) {
+			cp = lastCp;
+			sp = lastSp;
+			cy = lastCy;
+			sy = lastSy;
+			px = lastPx;
+			py = lastPy;
+			pz = lastPz;
+		} else {
+			final float pitch = (float) pose.pitch;
+			final float yaw = (float) pose.yaw;
+			cp = Math.cos(pitch);
+			sp = Math.sin(pitch);
+			cy = Math.cos(yaw);
+			sy = Math.sin(yaw);
+			px = pose.position.x;
+			py = pose.position.y;
+			pz = pose.position.z;
+			lastPose = pose;
+			lastCp = cp;
+			lastSp = sp;
+			lastCy = cy;
+			lastSy = sy;
+			lastPx = px;
+			lastPy = py;
+			lastPz = pz;
+		}
 
 		// Corner 1: (dMinX, dMaxY, dMinZ)
 		double y1 = dMaxY * cp + dMinZ * sp;
@@ -117,7 +165,6 @@ public final class DoorCheckCache {
 
 		final int idx = hash(worldData, jcm, bx0, by0, bz0, bx1, by1, bz1) & TABLE_MASK;
 		final Slot slot = TABLE[idx];
-		final long now = System.nanoTime();
 		if (slot.worldData == worldData && slot.jcm == jcm && now < slot.expiresNanos
 				&& slot.bx0 == bx0 && slot.by0 == by0 && slot.bz0 == bz0
 				&& slot.bx1 == bx1 && slot.by1 == by1 && slot.bz1 == bz1) {

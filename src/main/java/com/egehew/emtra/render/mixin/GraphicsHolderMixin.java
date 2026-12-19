@@ -4,6 +4,8 @@ import com.egehew.emtra.render.CatenaryCache;
 import com.egehew.emtra.render.RailRenderCache;
 import com.egehew.emtra.render.PidsTextGraphics;
 import org.mtr.mapping.holder.Direction;
+import org.mtr.mapping.holder.MutableText;
+import org.mtr.mapping.holder.OrderedText;
 import org.mtr.mapping.mapper.GraphicsHolder;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,10 +17,25 @@ import org.spongepowered.asm.mixin.Unique;
 @Mixin(value = GraphicsHolder.class, remap = false)
 public abstract class GraphicsHolderMixin implements PidsTextGraphics {
 
-	/** The render mixin plugin replaces this bridge when it recognises MTR's font call. */
+	/** The render mixin plugin replaces these bridges when it recognises MTR's font calls. */
 	@Override
 	public void emtra$drawPidsText(String text, int x, int y, int color, boolean shadow, int light) {
 		((GraphicsHolder) (Object) this).drawText(text, x, y, color, shadow, light);
+	}
+
+	@Override
+	public void emtra$drawPidsText(MutableText text, int x, int y, int color, boolean shadow, int light) {
+		((GraphicsHolder) (Object) this).drawText(text, x, y, color, shadow, light);
+	}
+
+	@Override
+	public void emtra$drawPidsText(OrderedText text, int x, int y, int color, boolean shadow, int light) {
+		((GraphicsHolder) (Object) this).drawText(text, x, y, color, shadow, light);
+	}
+
+	@Override
+	public boolean emtra$canBatchWorldText() {
+		return false;
 	}
 
 	/**

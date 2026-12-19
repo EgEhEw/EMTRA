@@ -20,10 +20,19 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 
 	@Override
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-		if (mixinClassName.endsWith(".JcmUtilCanOpenDoorsMixin")) {
-			return EmtraRenderMixinPlugin.class.getClassLoader().getResource("com/lx862/jcm/mod/util/MTRUtil.class") != null;
+		final String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+		switch (simple) {
+			case "JcmUtilCanOpenDoorsMixin":
+			case "JcmBatchedTextRendererMixin":
+			case "JcmPidsRendererMixin":
+			case "JcmJsonPidsPresetMixin":
+			case "JcmTextInfoMixin":
+			case "JcmTextComponentMixin":
+			case "JcmVanillaTextRendererMixin":
+				return EmtraRenderMixinPlugin.class.getClassLoader().getResource(targetClassName.replace('.', '/') + ".class") != null;
+			default:
+				return true;
 		}
-		return true;
 	}
 
 	@Override
@@ -57,6 +66,13 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 				LiftModelCachePatch.apply(targetClass);
 			} catch (Throwable t) {
 				System.err.println("[EMTRA] Lift model cache patch failed, lifts render as before: " + t);
+			}
+		}
+		if (mixinClassName.endsWith(".RenderVehiclesSoundMixin")) {
+			try {
+				JcmCulledSoundPatch.apply(targetClass);
+			} catch (Throwable t) {
+				System.err.println("[EMTRA] JCM culled sound deduplication skipped: " + t);
 			}
 		}
 	}

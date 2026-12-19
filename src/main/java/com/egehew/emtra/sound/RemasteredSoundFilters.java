@@ -23,8 +23,14 @@ public final class RemasteredSoundFilters {
 	private static final float SMOOTH_SECONDS = 0.12F;
 	private static long context;
 	private static int scratchFilter;
+	private static volatile boolean anySmoothing;
 
 	private RemasteredSoundFilters() {
+	}
+
+	/** Lock-free check so the render thread skips synchronized + OpenAL when no source is gliding. */
+	public static boolean hasSmoothing() {
+		return anySmoothing;
 	}
 
 	public static synchronized void register(int source) {
@@ -36,6 +42,7 @@ public final class RemasteredSoundFilters {
 			context = current;
 			scratchFilter = 0;
 			SOURCES.clear();
+			anySmoothing = false;
 		}
 		SOURCES.put(source, new Source());
 	}
@@ -45,9 +52,12 @@ public final class RemasteredSoundFilters {
 			for (final int source : sources) {
 				SOURCES.remove(source);
 			}
-			if (SOURCES.isEmpty() && scratchFilter != 0) {
-				EXTEfx.alDeleteFilters(scratchFilter);
-				scratchFilter = 0;
+			if (SOURCES.isEmpty()) {
+				anySmoothing = false;
+				if (scratchFilter != 0) {
+					EXTEfx.alDeleteFilters(scratchFilter);
+					scratchFilter = 0;
+				}
 			}
 		}
 		AL10.alDeleteSources(sources);
@@ -59,46 +69,54 @@ public final class RemasteredSoundFilters {
 			AL11.alSourcei(source, parameter, originalFilter);
 			return;
 		}
-		final Filter target = new Filter(gain, gainHF);
-		if (state.direct != null && EmtraClientConfig.SMOOTH_SPR_UPDATES) {
+		if (state.hasDirect && EmtraClientConfig.SMOOTH_SPR_UPDATES) {
 			// A moving sound's re-evaluation: glide there in smooth() instead of jumping (an audible click).
-			state.directTarget = target;
+			state.directTargetGain = gain;
+			state.directTargetGainHF = gainHF;
+			state.hasDirectTarget = true;
 			state.smoothing = true;
+			anySmoothing = true;
 			return;
 		}
-		state.direct = target;
-		state.directTarget = null;
-		AL11.alSourcei(source, parameter, state.neutral() ? originalFilter : combined(state, state.direct));
+		state.hasDirect = true;
+		state.directGain = gain;
+		state.directGainHF = gainHF;
+		state.hasDirectTarget = false;
+		AL11.alSourcei(source, parameter, state.neutral() ? originalFilter : combined(state, gain, gainHF));
 	}
 
 	public static synchronized void attachSend(int source, int parameter, int slot, int index, int originalFilter, float gain, float gainHF) {
 		final Source state = gameSource(source);
-		if (state == null || parameter != EXTEfx.AL_AUXILIARY_SEND_FILTER || index < 0 || index >= state.sends.length) {
+		if (state == null || parameter != EXTEfx.AL_AUXILIARY_SEND_FILTER || index < 0 || index >= state.sendSlot.length) {
 			AL11.alSource3i(source, parameter, slot, index, originalFilter);
 			return;
 		}
-		final Filter filter = new Filter(gain, gainHF);
-		final Send previous = state.sends[index];
-		if (previous != null && slot != 0 && previous.slot() == slot && EmtraClientConfig.SMOOTH_SPR_UPDATES) {
-			state.sendTargets[index] = filter;
+		if (state.sendSlot[index] != 0 && slot != 0 && state.sendSlot[index] == slot && EmtraClientConfig.SMOOTH_SPR_UPDATES) {
+			state.sendTargetGain[index] = gain;
+			state.sendTargetGainHF[index] = gainHF;
+			state.hasSendTarget[index] = true;
 			state.smoothing = true;
+			anySmoothing = true;
 			return;
 		}
-		state.sendTargets[index] = null;
-		state.sends[index] = slot == 0 ? null : new Send(slot, filter);
-		AL11.alSource3i(source, parameter, slot, index, state.neutral() || slot == 0 ? originalFilter : combined(state, filter));
+		state.hasSendTarget[index] = false;
+		state.sendSlot[index] = slot;
+		state.sendGain[index] = gain;
+		state.sendGainHF[index] = gainHF;
+		AL11.alSource3i(source, parameter, slot, index, state.neutral() || slot == 0 ? originalFilter : combined(state, gain, gainHF));
 	}
 
 	/**
 	 * SPR re-evaluates moving sounds every few ticks and sets the new filter coefficients at once. OpenAL does not
 	 * interpolate a changed low-pass, so each step is an audible click where the result varies (walls, tunnels).
-	 * Glides every source toward SPR's latest values; called every frame.
+	 * Glides every source toward SPR's latest values.
 	 */
 	public static synchronized void smooth(float seconds) {
-		if (context == 0 || currentContext() != context || seconds <= 0) {
+		if (!anySmoothing || context == 0 || seconds <= 0 || currentContext() != context) {
 			return;
 		}
 		final float step = 1 - (float) Math.exp(-seconds / SMOOTH_SECONDS);
+		boolean stillAny = false;
 		for (final Map.Entry<Integer, Source> entry : SOURCES.entrySet()) {
 			final Source state = entry.getValue();
 			if (!state.smoothing) {
@@ -107,43 +125,55 @@ public final class RemasteredSoundFilters {
 			final int source = entry.getKey();
 			if (!AL10.alIsSource(source)) {
 				state.smoothing = false;
+				state.hasDirectTarget = false;
+				for (int i = 0; i < state.hasSendTarget.length; i++) {
+					state.hasSendTarget[i] = false;
+				}
 				continue;
 			}
 			boolean moving = false;
-			if (state.directTarget != null && state.direct != null) {
-				state.direct = approach(state.direct, state.directTarget, step);
-				if (state.direct == state.directTarget) {
-					state.directTarget = null;
+			if (state.hasDirectTarget && state.hasDirect) {
+				final float nextGain = state.directGain + (state.directTargetGain - state.directGain) * step;
+				final float nextGainHF = state.directGainHF + (state.directTargetGainHF - state.directGainHF) * step;
+				if (Math.abs(state.directTargetGain - nextGain) < 0.002F && Math.abs(state.directTargetGainHF - nextGainHF) < 0.002F) {
+					state.directGain = state.directTargetGain;
+					state.directGainHF = state.directTargetGainHF;
+					state.hasDirectTarget = false;
 				} else {
+					state.directGain = nextGain;
+					state.directGainHF = nextGainHF;
 					moving = true;
 				}
-				AL11.alSourcei(source, EXTEfx.AL_DIRECT_FILTER, combined(state, state.direct));
+				AL11.alSourcei(source, EXTEfx.AL_DIRECT_FILTER, combined(state, state.directGain, state.directGainHF));
 			}
-			for (int i = 0; i < state.sends.length; i++) {
-				final Filter target = state.sendTargets[i];
-				final Send send = state.sends[i];
-				if (target == null || send == null) {
-					state.sendTargets[i] = null;
+			for (int i = 0; i < state.sendSlot.length; i++) {
+				if (!state.hasSendTarget[i]) {
 					continue;
 				}
-				final Filter next = approach(send.filter(), target, step);
-				state.sends[i] = new Send(send.slot(), next);
-				if (next == target) {
-					state.sendTargets[i] = null;
+				final int slot = state.sendSlot[i];
+				if (slot == 0) {
+					state.hasSendTarget[i] = false;
+					continue;
+				}
+				final float targetGain = state.sendTargetGain[i];
+				final float targetGainHF = state.sendTargetGainHF[i];
+				final float nextGain = state.sendGain[i] + (targetGain - state.sendGain[i]) * step;
+				final float nextGainHF = state.sendGainHF[i] + (targetGainHF - state.sendGainHF[i]) * step;
+				if (Math.abs(targetGain - nextGain) < 0.002F && Math.abs(targetGainHF - nextGainHF) < 0.002F) {
+					state.sendGain[i] = targetGain;
+					state.sendGainHF[i] = targetGainHF;
+					state.hasSendTarget[i] = false;
 				} else {
+					state.sendGain[i] = nextGain;
+					state.sendGainHF[i] = nextGainHF;
 					moving = true;
 				}
-				AL11.alSource3i(source, EXTEfx.AL_AUXILIARY_SEND_FILTER, send.slot(), i, combined(state, next));
+				AL11.alSource3i(source, EXTEfx.AL_AUXILIARY_SEND_FILTER, slot, i, combined(state, state.sendGain[i], state.sendGainHF[i]));
 			}
 			state.smoothing = moving;
+			stillAny |= moving;
 		}
-	}
-
-	private static Filter approach(Filter current, Filter target, float step) {
-		final float gain = current.gain() + (target.gain() - current.gain()) * step;
-		final float gainHF = current.gainHF() + (target.gainHF() - current.gainHF()) * step;
-		return Math.abs(target.gain() - gain) < 0.002F && Math.abs(target.gainHF() - gainHF) < 0.002F
-				? target : new Filter(gain, gainHF);
+		anySmoothing = stillAny;
 	}
 
 	/** Highest OpenAL source ID currently registered by Minecraft's sound engine. */
@@ -166,17 +196,17 @@ public final class RemasteredSoundFilters {
 		if (state.cabinGain != cabinGain || state.cabinHF != cabinHF) {
 			state.cabinGain = cabinGain;
 			state.cabinHF = cabinHF;
-			if (state.direct != null) {
-				AL11.alSourcei(source, EXTEfx.AL_DIRECT_FILTER, combined(state, state.direct));
+			if (state.hasDirect) {
+				AL11.alSourcei(source, EXTEfx.AL_DIRECT_FILTER, combined(state, state.directGain, state.directGainHF));
 			}
-			for (int i = 0; i < state.sends.length; i++) {
-				final Send send = state.sends[i];
-				if (send != null) {
-					AL11.alSource3i(source, EXTEfx.AL_AUXILIARY_SEND_FILTER, send.slot(), i, combined(state, send.filter()));
+			for (int i = 0; i < state.sendSlot.length; i++) {
+				final int slot = state.sendSlot[i];
+				if (slot != 0) {
+					AL11.alSource3i(source, EXTEfx.AL_AUXILIARY_SEND_FILTER, slot, i, combined(state, state.sendGain[i], state.sendGainHF[i]));
 				}
 			}
 		}
-		return state.direct != null;
+		return state.hasDirect;
 	}
 
 	private static Source gameSource(int source) {
@@ -195,13 +225,13 @@ public final class RemasteredSoundFilters {
 		return ALC10.alcGetCurrentContext();
 	}
 
-	private static int combined(Source state, Filter filter) {
+	private static int combined(Source state, float gain, float gainHF) {
 		if (scratchFilter == 0) {
 			scratchFilter = EXTEfx.alGenFilters();
 			EXTEfx.alFilteri(scratchFilter, EXTEfx.AL_FILTER_TYPE, EXTEfx.AL_FILTER_LOWPASS);
 		}
-		EXTEfx.alFilterf(scratchFilter, EXTEfx.AL_LOWPASS_GAIN, clamp(filter.gain() * state.cabinGain));
-		EXTEfx.alFilterf(scratchFilter, EXTEfx.AL_LOWPASS_GAINHF, clamp(filter.gainHF() * state.cabinHF));
+		EXTEfx.alFilterf(scratchFilter, EXTEfx.AL_LOWPASS_GAIN, clamp(gain * state.cabinGain));
+		EXTEfx.alFilterf(scratchFilter, EXTEfx.AL_LOWPASS_GAINHF, clamp(gainHF * state.cabinHF));
 		return scratchFilter;
 	}
 
@@ -209,17 +239,19 @@ public final class RemasteredSoundFilters {
 		return Math.max(0, Math.min(1, value));
 	}
 
-	private record Filter(float gain, float gainHF) {
-	}
-
-	private record Send(int slot, Filter filter) {
-	}
-
 	private static final class Source {
-		private Filter direct;
-		private Filter directTarget;
-		private final Send[] sends = new Send[4];
-		private final Filter[] sendTargets = new Filter[4];
+		private boolean hasDirect;
+		private float directGain;
+		private float directGainHF;
+		private boolean hasDirectTarget;
+		private float directTargetGain;
+		private float directTargetGainHF;
+		private final int[] sendSlot = new int[4];
+		private final float[] sendGain = new float[4];
+		private final float[] sendGainHF = new float[4];
+		private final boolean[] hasSendTarget = new boolean[4];
+		private final float[] sendTargetGain = new float[4];
+		private final float[] sendTargetGainHF = new float[4];
 		private boolean smoothing;
 		private float cabinGain = 1;
 		private float cabinHF = 1;

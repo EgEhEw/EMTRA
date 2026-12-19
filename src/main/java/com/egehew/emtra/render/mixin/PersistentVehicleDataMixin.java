@@ -15,6 +15,12 @@ public abstract class PersistentVehicleDataMixin implements IPersistentVehicleDa
 	private double railProgressSmoothingAdjustment;
 
 	@Shadow
+	private double doorValue;
+
+	@Shadow
+	private double oldDoorValue;
+
+	@Shadow
 	@Final
 	public boolean[] rayTracing;
 
@@ -24,6 +30,11 @@ public abstract class PersistentVehicleDataMixin implements IPersistentVehicleDa
 	@Override
 	public double emtra$getRailProgressSmoothingAdjustment() {
 		return railProgressSmoothingAdjustment;
+	}
+
+	@Override
+	public boolean emtra$isDoorChanging() {
+		return doorValue != oldDoorValue;
 	}
 
 	@Override

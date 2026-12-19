@@ -5,4 +5,6 @@ public interface IPersistentVehicleData {
 	double emtra$getRailProgressSmoothingAdjustment();
 
 	void emtra$applyCarVisibility(int carIndex, boolean testedVisible, long nowNanos);
+
+	boolean emtra$isDoorChanging();
 }

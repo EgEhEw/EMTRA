@@ -136,16 +136,22 @@ public final class SoundFilters {
 		}
 	}
 
+	private static final long SMOOTH_INTERVAL_NANOS = 25_000_000L; // 40 Hz (OpenAL Soft mixes ~21 ms blocks; SPR updates 150 ms)
 	private static long lastSmoothNanos;
 	private static boolean smoothBroken;
 
-	/** Every frame: glide SPR's moving-sound filters (see RemasteredSoundFilters.smooth). */
+	/** Glides SPR's moving-sound filters at 40 Hz when any source is actively smoothing. */
 	private static void smoothRemastered(long now) {
-		final float seconds = lastSmoothNanos == 0 ? 0 : Math.min(0.25F, (now - lastSmoothNanos) / 1E9F);
-		lastSmoothNanos = now;
-		if (smoothBroken) {
+		if (smoothBroken || !RemasteredSoundFilters.hasSmoothing()) {
+			lastSmoothNanos = now;
 			return;
 		}
+		final long elapsed = now - lastSmoothNanos;
+		if (elapsed < SMOOTH_INTERVAL_NANOS) {
+			return;
+		}
+		final float seconds = Math.min(0.25F, elapsed / 1E9F);
+		lastSmoothNanos = now;
 		try {
 			RemasteredSoundFilters.smooth(seconds);
 			AL10.alGetError();

@@ -18,29 +18,47 @@ import org.objectweb.asm.tree.VarInsnNode;
 import java.util.Map;
 
 /**
- * Uses the runtime Minecraft names from MTR's string drawing method. The font call and its arguments
- * are preserved. PIDS gives it the world buffer so Minecraft and shader mods can flush the text with
- * other world geometry.
+ * Uses the runtime Minecraft names from MTR's text drawing methods ({@code String}, {@code MutableText},
+ * and {@code OrderedText}). Each font call and its arguments are preserved while routing world text into
+ * {@code GraphicsHolder.vertexConsumerProvider} instead of allocating a temporary immediate buffer and
+ * flushing the GPU on every text line or PIDS board.
  */
 public final class PidsTextPatch {
 
-	private static final String DRAW_DESC = "(Ljava/lang/String;IIIZI)V";
+	private static final String STRING_DESC = "(Ljava/lang/String;IIIZI)V";
+	private static final String MUTABLE_DESC = "(Lorg/mtr/mapping/holder/MutableText;IIIZI)V";
+	private static final String ORDERED_DESC = "(Lorg/mtr/mapping/holder/OrderedText;IIIZI)V";
 	private static final String BRIDGE = "emtra$drawPidsText";
+	private static final String CAN_BATCH = "emtra$canBatchWorldText";
+	private static final String CAN_BATCH_DESC = "()Z";
 
 	private PidsTextPatch() {
 	}
 
 	public static boolean apply(ClassNode holder) {
-		final MethodNode draw = method(holder, "drawText");
-		final MethodNode bridge = method(holder, BRIDGE);
 		final FieldNode matrix = field(holder, "matrixStack");
 		final FieldNode gui = field(holder, "drawContext");
 		final FieldNode buffer = field(holder, "vertexConsumerProvider");
-		if (draw == null || bridge == null || matrix == null || gui == null || buffer == null) {
+		if (matrix == null || gui == null || buffer == null) {
+			return false;
+		}
+		final boolean okString = patchOverload(holder, matrix, gui, buffer, STRING_DESC, true);
+		final boolean okMutable = patchOverload(holder, matrix, gui, buffer, MUTABLE_DESC, false);
+		final boolean okOrdered = patchOverload(holder, matrix, gui, buffer, ORDERED_DESC, false);
+		if (okString && okMutable && okOrdered) {
+			patchCanBatch(holder, matrix, gui, buffer);
+		}
+		return okString || okMutable || okOrdered;
+	}
+
+	private static boolean patchOverload(ClassNode holder, FieldNode matrix, FieldNode gui, FieldNode buffer, String desc, boolean stringArg) {
+		final MethodNode draw = method(holder, "drawText", desc);
+		final MethodNode bridge = method(holder, BRIDGE, desc);
+		if (draw == null || bridge == null) {
 			return false;
 		}
 
-		final MethodInsnNode font = findFontCall(draw, buffer.desc);
+		final MethodInsnNode font = findFontCall(draw, buffer.desc, stringArg);
 		if (font == null || font.getNext() == null || font.getNext().getOpcode() != Opcodes.POP) {
 			return false;
 		}
@@ -93,21 +111,57 @@ public final class PidsTextPatch {
 		bridge.instructions = code;
 		bridge.tryCatchBlocks.clear();
 		bridge.localVariables = null;
-		bridge.maxStack = Math.max(draw.maxStack, 7);
+		bridge.maxStack = Math.max(draw.maxStack, 12);
 		bridge.maxLocals = store.var + 1;
 		return true;
 	}
 
-	private static MethodInsnNode findFontCall(MethodNode draw, String bufferDesc) {
+	private static void patchCanBatch(ClassNode holder, FieldNode matrix, FieldNode gui, FieldNode buffer) {
+		final MethodNode method = method(holder, CAN_BATCH, CAN_BATCH_DESC);
+		if (method == null) {
+			return;
+		}
+		final InsnList code = new InsnList();
+		final LabelNode nope = new LabelNode();
+		checkField(code, holder, matrix, Opcodes.IFNULL, nope);
+		checkField(code, holder, gui, Opcodes.IFNONNULL, nope);
+		checkField(code, holder, buffer, Opcodes.IFNULL, nope);
+		code.add(new InsnNode(Opcodes.ICONST_1));
+		code.add(new InsnNode(Opcodes.IRETURN));
+		code.add(nope);
+		code.add(new FrameNode(Opcodes.F_SAME, 0, null, 0, null));
+		code.add(new InsnNode(Opcodes.ICONST_0));
+		code.add(new InsnNode(Opcodes.IRETURN));
+
+		method.instructions = code;
+		method.tryCatchBlocks.clear();
+		method.localVariables = null;
+		method.maxStack = 1;
+		method.maxLocals = 1;
+	}
+
+	private static MethodInsnNode findFontCall(MethodNode draw, String bufferDesc, boolean stringArg) {
 		MethodInsnNode result = null;
 		for (final AbstractInsnNode insn : draw.instructions) {
 			if (insn instanceof MethodInsnNode call && call.getOpcode() == Opcodes.INVOKEVIRTUAL
-					&& call.desc.startsWith("(Ljava/lang/String;FFIZLorg/joml/Matrix4f;" + bufferDesc)
 					&& Type.getReturnType(call.desc).equals(Type.INT_TYPE)) {
-				if (result != null) {
-					return null;
+				final Type[] args = Type.getArgumentTypes(call.desc);
+				if (args.length < 7 || args[0].getSort() != Type.OBJECT) {
+					continue;
 				}
-				result = call;
+				final boolean isString = "Ljava/lang/String;".equals(args[0].getDescriptor());
+				if (isString != stringArg) {
+					continue;
+				}
+				if (args[1].equals(Type.FLOAT_TYPE) && args[2].equals(Type.FLOAT_TYPE)
+						&& args[3].equals(Type.INT_TYPE) && args[4].equals(Type.BOOLEAN_TYPE)
+						&& "Lorg/joml/Matrix4f;".equals(args[5].getDescriptor())
+						&& bufferDesc.equals(args[6].getDescriptor())) {
+					if (result != null) {
+						return null;
+					}
+					result = call;
+				}
 			}
 		}
 		return result;
@@ -129,8 +183,8 @@ public final class PidsTextPatch {
 		return holder.fields.stream().filter(field -> field.name.equals(name) && field.desc.startsWith("L")).findFirst().orElse(null);
 	}
 
-	private static MethodNode method(ClassNode holder, String name) {
-		return holder.methods.stream().filter(method -> method.name.equals(name) && method.desc.equals(DRAW_DESC)).findFirst().orElse(null);
+	private static MethodNode method(ClassNode holder, String name, String desc) {
+		return holder.methods.stream().filter(method -> method.name.equals(name) && method.desc.equals(desc)).findFirst().orElse(null);
 	}
 
 	private static void checkField(InsnList code, ClassNode holder, FieldNode field, int opcode, LabelNode fallback) {
