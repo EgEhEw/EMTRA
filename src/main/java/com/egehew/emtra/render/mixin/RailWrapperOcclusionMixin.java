@@ -13,6 +13,8 @@ public abstract class RailWrapperOcclusionMixin implements IRailOcclusionCache {
 	private volatile Object emtra$occlusionSamples;
 	@Unique
 	private volatile long emtra$uncullEpoch;
+	@Unique
+	private long emtra$lastVisibleNanos;
 
 	@Override
 	public Object emtra$getOcclusionSamples() {
@@ -32,5 +34,15 @@ public abstract class RailWrapperOcclusionMixin implements IRailOcclusionCache {
 	@Override
 	public void emtra$setUncullEpoch(long epoch) {
 		emtra$uncullEpoch = epoch;
+	}
+
+	@Override
+	public long emtra$getLastVisibleNanos() {
+		return emtra$lastVisibleNanos;
+	}
+
+	@Override
+	public void emtra$setLastVisibleNanos(long nanos) {
+		emtra$lastVisibleNanos = nanos;
 	}
 }

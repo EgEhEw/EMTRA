@@ -30,6 +30,7 @@ import org.mtr.mapping.holder.LightmapTextureManager;
 import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.Vector3d;
 import org.mtr.mapping.mapper.GraphicsHolder;
+import org.mtr.mapping.render.shader.ModShaderHandler;
 import org.mtr.mod.Items;
 import org.mtr.mod.block.BlockSignalBase;
 import org.mtr.mod.client.IDrawing;
@@ -75,6 +76,9 @@ public final class EmtraSignalOverlayRenderer {
 	}
 
 	public static void render() {
+		if (ModShaderHandler.renderingShadows()) {
+			return;
+		}
 		final MinecraftClient client = MinecraftClient.getInstance();
 		final ClientWorld world = client.getWorldMapped();
 		final ClientPlayerEntity player = client.getPlayerMapped();
@@ -422,6 +426,12 @@ public final class EmtraSignalOverlayRenderer {
 		final boolean flashBright = ((now / 170L) & 1L) == 0L;
 
 		for (final SyncedBoundary b : EmtraSignalClientCache.getAllBoundaries()) {
+			final boolean hasCustomModel = (b.hasForward && !b.modelIdForward.isEmpty())
+					|| (b.hasBackward && !b.modelIdBackward.isEmpty());
+			final boolean isHoveredBoundary = hoveredBoundaryId != null && hoveredBoundaryId.equals(b.id);
+			if (!holdingRailRelated && !isHoveredBoundary && !hasCustomModel) {
+				continue;
+			}
 			final Rail rail = findClientRail(b.railId);
 			if (rail == null) {
 				continue;
@@ -465,7 +475,6 @@ public final class EmtraSignalOverlayRenderer {
 				renderCustomPackModel(world, b.modelIdBackward, b.stateBackward, px, baseY, pz, tx, ty, tz, false);
 			}
 
-			final boolean isHoveredBoundary = hoveredBoundaryId != null && hoveredBoundaryId.equals(b.id);
 			final boolean hoveredForward = isHoveredBoundary && hoveredBoxState.forward;
 			final boolean hoveredBackward = isHoveredBoundary && !hoveredBoxState.forward;
 

@@ -25,11 +25,13 @@ public final class FastOcclusionMath {
 		public final double minX, minY, minZ, maxX, maxY, maxZ;
 		/** Flat (x, y, z) triplets along rail centerline (y + 0.5), ordered coarse-to-fine. */
 		public final float[] centerPts;
+		/** Distance {@code d} along {@code rail.railMath} for each entry in {@link #centerPts}. */
+		public final float[] centerDists;
 		/** Flat (x, y, z) triplets for tunnel/bridge clearance (+2.5 up, +/-1.8 sideways), tested only if non-opaque. */
 		public final float[] envelopePts;
 
 		RailSamples(Rail rail, double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
-					float[] centerPts, float[] envelopePts) {
+					float[] centerPts, float[] centerDists, float[] envelopePts) {
 			this.rail = rail;
 			this.minX = minX;
 			this.minY = minY;
@@ -38,11 +40,151 @@ public final class FastOcclusionMath {
 			this.maxY = maxY;
 			this.maxZ = maxZ;
 			this.centerPts = centerPts;
+			this.centerDists = centerDists;
 			this.envelopePts = envelopePts;
 		}
 	}
 
+	private static final double FINE_RAIL_FALLBACK_DIST = 32.0D;
+	private static final double FINE_RAIL_FALLBACK_DIST_SQ = FINE_RAIL_FALLBACK_DIST * FINE_RAIL_FALLBACK_DIST;
+	private static final double FINE_RAIL_LOCAL_WINDOW = 18.0D;
+	private static final double FINE_RAIL_STEP = 0.65D;
+	private static final int MAX_FINE_RAIL_PROBES = 56;
+	private static final double FINE_AABB_FALLBACK_DIST = 32.0D;
+	private static final double FINE_AABB_FALLBACK_DIST_SQ = FINE_AABB_FALLBACK_DIST * FINE_AABB_FALLBACK_DIST;
+	private static final int MAX_FINE_AABB_RAYS = 36;
+	private static final double LAST_AIR_REUSE_DIST_SQ = 3.5D * 3.5D;
+	private static final int AIR_SEARCH_MAX_RADIUS = 3;
+	/** Default temporal grace window before hiding a previously visible rail or vehicle behind a narrow pillar. */
+	public static final long DEFAULT_CULL_HYSTERESIS_NANOS = 250_000_000L;
+
 	private FastOcclusionMath() {
+	}
+
+	/** True when the camera's own voxel is a solid opaque full cube (Spectator/noclip/wall clip). */
+	public static boolean isCameraInsideOpaque(double cx, double cy, double cz, VoxelOpaqueSampler sampler) {
+		return sampler.isOpaque(floor(cx), floor(cy), floor(cz));
+	}
+
+	/**
+	 * Resolves a non-opaque raycast origin into {@code out[0..2]} without ever triggering a full-world un-cull:
+	 * <ul>
+	 *   <li>If {@code (cx, cy, cz)} is in air, writes {@code (cx, cy, cz)} and returns {@code true}.</li>
+	 *   <li>If inside a solid block (flying through a pillar or noclipping through a tunnel roof), first reuses
+	 *       {@code (lastAirX, lastAirY, lastAirZ)} if it is still air and within 3.5 m (zero work &amp; zero state
+	 *       churn when brushing through a pillar), then probes 0.5..4.0 m along the camera's forward look vector
+	 *       {@code (fwdX, fwdY, fwdZ)} so looking down from a ceiling enters the tunnel air rather than snapping
+	 *       up to the street above, and finally searches concentric shells {@code r = 1..3}.</li>
+	 *   <li>If completely buried (&gt; 3 blocks deep with no nearby air), returns {@code false} so callers freeze
+	 *       existing visibility instead of un-culling hundreds of hidden city rails/trains.</li>
+	 * </ul>
+	 */
+	public static boolean resolveAirOrigin(
+			double cx, double cy, double cz,
+			double fwdX, double fwdY, double fwdZ,
+			double lastAirX, double lastAirY, double lastAirZ,
+			VoxelOpaqueSampler sampler,
+			double[] out
+	) {
+		final int bx = floor(cx);
+		final int by = floor(cy);
+		final int bz = floor(cz);
+		if (!sampler.isOpaque(bx, by, bz)) {
+			out[0] = cx;
+			out[1] = cy;
+			out[2] = cz;
+			return true;
+		}
+		if (!Double.isNaN(lastAirX)) {
+			final double dx = cx - lastAirX;
+			final double dy = cy - lastAirY;
+			final double dz = cz - lastAirZ;
+			if (dx * dx + dy * dy + dz * dz <= LAST_AIR_REUSE_DIST_SQ
+					&& !sampler.isOpaque(floor(lastAirX), floor(lastAirY), floor(lastAirZ))) {
+				out[0] = lastAirX;
+				out[1] = lastAirY;
+				out[2] = lastAirZ;
+				return true;
+			}
+		}
+		// Prefer the open air cavity the camera is actually looking into (0.5..4.0 m along forward look ray).
+		final double fwdLenSq = fwdX * fwdX + fwdY * fwdY + fwdZ * fwdZ;
+		if (fwdLenSq > 1e-4D) {
+			final double inv = 1.0D / Math.sqrt(fwdLenSq);
+			final double ux = fwdX * inv, uy = fwdY * inv, uz = fwdZ * inv;
+			for (double t = 0.5D; t <= 4.0D; t += 0.5D) {
+				final double px = cx + ux * t;
+				final double py = cy + uy * t;
+				final double pz = cz + uz * t;
+				if (!sampler.isOpaque(floor(px), floor(py), floor(pz))) {
+					out[0] = px;
+					out[1] = py;
+					out[2] = pz;
+					return true;
+				}
+			}
+		}
+		// Concentric Chebyshev shells r = 1..3: find closest non-opaque voxel (stops at first shell with air).
+		for (int r = 1; r <= AIR_SEARCH_MAX_RADIUS; r++) {
+			double bestDistSq = Double.POSITIVE_INFINITY;
+			double bestX = 0.0D, bestY = 0.0D, bestZ = 0.0D;
+			boolean found = false;
+			for (int dy = -r; dy <= r; dy++) {
+				for (int dx = -r; dx <= r; dx++) {
+					for (int dz = -r; dz <= r; dz++) {
+						if (Math.abs(dx) != r && Math.abs(dy) != r && Math.abs(dz) != r) {
+							continue;
+						}
+						final int nx = bx + dx;
+						final int ny = by + dy;
+						final int nz = bz + dz;
+						if (sampler.isOpaque(nx, ny, nz)) {
+							continue;
+						}
+						final double px = nx + 0.5D;
+						final double py = ny + 0.5D;
+						final double pz = nz + 0.5D;
+						final double dSq = (px - cx) * (px - cx) + (py - cy) * (py - cy) + (pz - cz) * (pz - cz);
+						if (dSq < bestDistSq) {
+							bestDistSq = dSq;
+							bestX = px;
+							bestY = py;
+							bestZ = pz;
+							found = true;
+						}
+					}
+				}
+			}
+			if (found) {
+				out[0] = bestX;
+				out[1] = bestY;
+				out[2] = bestZ;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Temporal cull hysteresis: reveals immediately ({@code testedVisible == true}), but requires an object
+	 * that was previously visible to stay occluded for {@code graceNanos} before hiding it. Prevents microsecond
+	 * flicker and GPU/batch thrashing when sprinting past station pillars while keeping real wall culling intact.
+	 */
+	public static boolean shouldRenderAfterHysteresis(
+			boolean currentlyVisible,
+			boolean testedVisible,
+			long lastVisibleNanos,
+			long nowNanos,
+			long graceNanos
+	) {
+		if (testedVisible) {
+			return true;
+		}
+		if (!currentlyVisible || lastVisibleNanos == 0L || graceNanos <= 0L) {
+			return false;
+		}
+		final long elapsed = nowNanos - lastVisibleNanos;
+		return elapsed >= 0L && elapsed < graceNanos;
 	}
 
 	public static RailSamples computeRailSamples(Rail rail) {
@@ -60,6 +202,7 @@ public final class FastOcclusionMath {
 			final float cz = (float) ((minZ + maxZ) * 0.5D + 0.5D);
 			return new RailSamples(rail, minX, minY, minZ, maxX, maxY, maxZ,
 					new float[]{cx, cy, cz},
+					new float[]{0.0F},
 					new float[]{cx, cy + 2.0F, cz});
 		}
 
@@ -67,6 +210,7 @@ public final class FastOcclusionMath {
 		final int centerCount = Math.max(2, Math.min(36, (int) Math.ceil(length / 2.5D) + 1));
 		final int[] centerOrder = coarseToFineOrder(centerCount);
 		final float[] centerPts = new float[centerCount * 3];
+		final float[] centerDists = new float[centerCount];
 		for (int i = 0; i < centerCount; i++) {
 			final double d = (centerCount == 1) ? 0.0D : (length * centerOrder[i] / (centerCount - 1));
 			final Vector p = rail.railMath.getPosition(d, false);
@@ -74,6 +218,7 @@ public final class FastOcclusionMath {
 			centerPts[base] = (float) p.x();
 			centerPts[base + 1] = (float) (p.y() + 0.5D);
 			centerPts[base + 2] = (float) p.z();
+			centerDists[i] = (float) d;
 		}
 
 		// Envelope probes (overhead y+2.5 and lateral +/-1.8 at y+1.2) every ~7m (capped at 14 stations = 42 probes).
@@ -113,7 +258,7 @@ public final class FastOcclusionMath {
 			envPts[base + 8] = (float) (p.z() - rz);
 		}
 
-		return new RailSamples(rail, minX, minY, minZ, maxX, maxY, maxZ, centerPts, envPts);
+		return new RailSamples(rail, minX, minY, minZ, maxX, maxY, maxZ, centerPts, centerDists, envPts);
 	}
 
 	/**
@@ -126,8 +271,25 @@ public final class FastOcclusionMath {
 			SparseOcclusionCache opacityCache,
 			VoxelOpaqueSampler sampler
 	) {
+		return isRailVisible(samples, cx, cy, cz, reach, opacityCache, sampler, true);
+	}
+
+	/**
+	 * Tests whether a rail is visible from camera {@code (cx, cy, cz)}.
+	 * Pass {@code allowFineFallback = false} on the render thread so Frame-0 sync un-cull stays strictly
+	 * zero-allocation and never calls {@code railMath.getPosition()} synchronously.
+	 */
+	public static boolean isRailVisible(
+			RailSamples samples,
+			double cx, double cy, double cz,
+			int reach,
+			SparseOcclusionCache opacityCache,
+			VoxelOpaqueSampler sampler,
+			boolean allowFineFallback
+	) {
 		final double maxDist = reach + 16.0D;
-		if (aabbHorizontalDistSq(samples.minX, samples.maxX, samples.minZ, samples.maxZ, cx, cz) > maxDist * maxDist) {
+		final double horizDistSq = aabbHorizontalDistSq(samples.minX, samples.maxX, samples.minZ, samples.maxZ, cx, cz);
+		if (horizDistSq > maxDist * maxDist) {
 			return false;
 		}
 		if (cy < samples.minY - maxDist || cy > samples.maxY + maxDist) {
@@ -160,6 +322,88 @@ public final class FastOcclusionMath {
 			if (isPointVisible(cx, cy, cz, envPts[i], envPts[i + 1], envPts[i + 2],
 					true, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
 				return true;
+			}
+		}
+
+		// 3. Localized worker-thread fine slit fallback for close rails (<= 32 m) about to be culled:
+		//    locates the nearest coarse centerline sample dClosest and probes ONLY a tight +/-18 m local window
+		//    outward from dClosest at 0.65 m density (testing both rail level y+0.5 and curb-clearing air y+1.15).
+		//    Stays dense even on 150-300 m straight tunnel rails so narrow pillar gaps never hide adjacent tracks.
+		if (allowFineFallback && horizDistSq <= FINE_RAIL_FALLBACK_DIST_SQ
+				&& Math.abs(cy - clamp(cy, samples.minY, samples.maxY)) <= FINE_RAIL_FALLBACK_DIST) {
+			final Rail rail = samples.rail;
+			final double len = rail == null ? 0.0D : rail.railMath.getLength();
+			if (len > 0.5D && !Double.isNaN(len)) {
+				double dClosest = len * 0.5D;
+				double bestDistSq = Double.POSITIVE_INFINITY;
+				final float[] centerDists = samples.centerDists;
+				if (centerDists != null && centerDists.length > 0) {
+					for (int i = 0, ci = 0; ci < centerDists.length && i + 2 < centerPts.length; ci++, i += 3) {
+						final double dx = centerPts[i] - cx;
+						final double dy = centerPts[i + 1] - cy;
+						final double dz = centerPts[i + 2] - cz;
+						final double dSq = dx * dx + dy * dy + dz * dz;
+						if (dSq < bestDistSq) {
+							bestDistSq = dSq;
+							dClosest = centerDists[ci];
+						}
+					}
+				}
+				// On very long rails (> 80 m, e.g. 400 m straight tunnels), refine dClosest in 4 steps so the
+				// local +/-18 m fine probe window is centered directly beside the camera regardless of total rail length.
+				if (len > 80.0D && centerDists != null && centerDists.length > 1) {
+					double refineStep = len / (centerDists.length - 1) * 0.5D;
+					for (int iter = 0; iter < 4 && refineStep >= 0.5D; iter++, refineStep *= 0.5D) {
+						final double dPlus = Math.min(len, dClosest + refineStep);
+						final Vector pPlus = rail.railMath.getPosition(dPlus, false);
+						final double dpSq = (pPlus.x() - cx) * (pPlus.x() - cx)
+								+ (pPlus.y() + 0.5D - cy) * (pPlus.y() + 0.5D - cy)
+								+ (pPlus.z() - cz) * (pPlus.z() - cz);
+						final double dMinus = Math.max(0.0D, dClosest - refineStep);
+						final Vector pMinus = rail.railMath.getPosition(dMinus, false);
+						final double dmSq = (pMinus.x() - cx) * (pMinus.x() - cx)
+								+ (pMinus.y() + 0.5D - cy) * (pMinus.y() + 0.5D - cy)
+								+ (pMinus.z() - cz) * (pMinus.z() - cz);
+						if (dpSq < bestDistSq && dpSq <= dmSq) {
+							bestDistSq = dpSq;
+							dClosest = dPlus;
+						} else if (dmSq < bestDistSq) {
+							bestDistSq = dmSq;
+							dClosest = dMinus;
+						}
+					}
+				}
+				final double winStart = Math.max(0.0D, dClosest - FINE_RAIL_LOCAL_WINDOW);
+				final double winEnd = Math.min(len, dClosest + FINE_RAIL_LOCAL_WINDOW);
+				int probes = 0;
+				final int maxHalfSteps = (int) Math.ceil(FINE_RAIL_LOCAL_WINDOW / FINE_RAIL_STEP);
+				for (int k = 0; k <= maxHalfSteps && probes < MAX_FINE_RAIL_PROBES; k++) {
+					final int dirs = k == 0 ? 1 : 2;
+					for (int dir = 0; dir < dirs && probes < MAX_FINE_RAIL_PROBES; dir++) {
+						final double d = dir == 0 ? (dClosest + k * FINE_RAIL_STEP) : (dClosest - k * FINE_RAIL_STEP);
+						if (d < winStart || d > winEnd) {
+							continue;
+						}
+						final Vector p = rail.railMath.getPosition(d, false);
+						final double dx = p.x() - cx;
+						final double dy = p.y() + 0.5D - cy;
+						final double dz = p.z() - cz;
+						if (dx * dx + dy * dy + dz * dz > FINE_RAIL_FALLBACK_DIST_SQ) {
+							continue;
+						}
+						probes++;
+						if (isPointVisible(cx, cy, cz, p.x(), p.y() + 0.5D, p.z(),
+								false, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
+							return true;
+						}
+						// Curb-clearing tunnel air probe (y + 2.15 clears 1-block curbs above the trackbed from eye level,
+						// while requireTargetNonOpaque=true guarantees solid ceilings/underground stone remain strictly occluded).
+						if (isPointVisible(cx, cy, cz, p.x(), p.y() + 2.15D, p.z(),
+								true, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
+							return true;
+						}
+					}
+				}
 			}
 		}
 		return false;
@@ -266,6 +510,42 @@ public final class FastOcclusionMath {
 				for (int iz = 0; iz < nZ; iz++) {
 					final double tz = sampleCoord(cMinZ, cMaxZ, iz, nZ);
 					if (isPointVisible(cx, cy, cz, tx, fy, tz, false, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
+						return true;
+					}
+				}
+			}
+		}
+
+		// 4. Lightweight eye-level slit fallback for close large AABBs (<= 32 m) such as trains behind pillars:
+		//    samples a single eye-level strip (<= 36 rays) on the facing X/Z wall(s) to catch 1-block column slits.
+		final double nearDistSq = (nearX - cx) * (nearX - cx) + (nearY - cy) * (nearY - cy) + (nearZ - cz) * (nearZ - cz);
+		if (nearDistSq <= FINE_AABB_FALLBACK_DIST_SQ) {
+			final double fMinX = Math.max(cMinX, cx - FINE_AABB_FALLBACK_DIST), fMaxX = Math.min(cMaxX, cx + FINE_AABB_FALLBACK_DIST);
+			final double fMinY = Math.max(cMinY, cy - FINE_AABB_FALLBACK_DIST), fMaxY = Math.min(cMaxY, cy + FINE_AABB_FALLBACK_DIST);
+			final double fMinZ = Math.max(cMinZ, cz - FINE_AABB_FALLBACK_DIST), fMaxZ = Math.min(cMaxZ, cz + FINE_AABB_FALLBACK_DIST);
+			final double eyeY = clamp(cy, fMinY, fMaxY);
+			int budget = MAX_FINE_AABB_RAYS;
+
+			if ((cx < cMinX || cx > cMaxX) && budget > 0) {
+				final double fx = cx < cMinX ? cMinX : cMaxX;
+				final double spanZ = Math.max(0.0D, fMaxZ - fMinZ);
+				final int nZ = Math.min(budget, Math.max(2, (int) Math.ceil(spanZ / 1.0D) + 1));
+				for (int iz = 0; iz < nZ && budget > 0; iz++) {
+					final double tz = sampleCoord(fMinZ, fMaxZ, iz, nZ);
+					budget--;
+					if (isPointVisible(cx, cy, cz, fx, eyeY, tz, false, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
+						return true;
+					}
+				}
+			}
+			if ((cz < cMinZ || cz > cMaxZ) && budget > 0) {
+				final double fz = cz < cMinZ ? cMinZ : cMaxZ;
+				final double spanX = Math.max(0.0D, fMaxX - fMinX);
+				final int nX = Math.min(budget, Math.max(2, (int) Math.ceil(spanX / 1.0D) + 1));
+				for (int ix = 0; ix < nX && budget > 0; ix++) {
+					final double tx = sampleCoord(fMinX, fMaxX, ix, nX);
+					budget--;
+					if (isPointVisible(cx, cy, cz, tx, eyeY, fz, false, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
 						return true;
 					}
 				}

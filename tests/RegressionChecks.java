@@ -63,6 +63,7 @@ public final class RegressionChecks {
         testFastOcclusion();
         testSeatFloorSafeguard();
         testVehicleStopSmoothing();
+        testDoorClosingReservationLock();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -713,6 +714,38 @@ public final class RegressionChecks {
                 "isPathRangeBlocked does not block alternate platform selection inside an ATO zone");
         check(netAto.isPathRangeBlocked(atoPath, 4, 4, leadInAto.getId()),
                 "isPathRangeBlocked still blocks occupied fixed block after exiting ATO zone");
+
+        // 10. Create-style branch signal penalty evaluation: forced-RED, RED, YELLOW, and CLEAR/ATO.
+        check(netAto.evaluateBranchSignalPenalty(atoPath, 2, 3, follower.getId()) == EmtraSignalNetwork.BRANCH_PENALTY_CLEAR,
+                "evaluateBranchSignalPenalty returns CLEAR for green/ATO branch (ignoring exit-half exit signal)");
+        netAto.setSignalBoxPower(502L, true); // force ATO_SIGNAL 502 RED
+        netAto.beginTickExplicit(dAto, List.of(), v -> 0.0);
+        netAto.endTick(dAto);
+        check(netAto.evaluateBranchSignalPenalty(atoPath, 1, 3, follower.getId()) == EmtraSignalNetwork.BRANCH_PENALTY_BLOCKED,
+                "evaluateBranchSignalPenalty returns BLOCKED when a facing signal on the branch is redstone forced-RED");
+        netAto.setSignalBoxPower(502L, false);
+
+        // 11. Nearby parallel unconnected tracks must receive distinct EdgeGroupColors (never both YELLOW).
+        Data dPar = new Data() {};
+        Position pp1a = new Position(0, 64, 0), pp1b = new Position(40, 64, 0);
+        Position pp2a = new Position(0, 64, 6), pp2b = new Position(40, 64, 6);
+        Rail pr1 = Rail.newRail(pp1a, Angle.E, pp1b, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail pr2 = Rail.newRail(pp2a, Angle.E, pp2b, Angle.W, Rail.Shape.QUADRATIC, 0,
+                new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        dPar.rails.add(pr1); dPar.rails.add(pr2);
+        dPar.sync();
+        EmtraSignalNetwork netPar = new EmtraSignalNetwork(null);
+        SignalBoundary pb1 = netPar.upsertSignalBox(9101L, pp1a, pp1b, 20.0, true, SignalType.ENTRY_SIGNAL, false);
+        SignalBoundary pb2 = netPar.upsertSignalBox(9102L, pp2a, pp2b, 20.0, true, SignalType.ENTRY_SIGNAL, false);
+        netPar.rebuildGroups(dPar);
+        com.egehew.emtra.signal.EdgeGroupColor c1a = netPar.getGroup(pb1.getGroup(false)).color;
+        com.egehew.emtra.signal.EdgeGroupColor c1b = netPar.getGroup(pb1.getGroup(true)).color;
+        com.egehew.emtra.signal.EdgeGroupColor c2a = netPar.getGroup(pb2.getGroup(false)).color;
+        com.egehew.emtra.signal.EdgeGroupColor c2b = netPar.getGroup(pb2.getGroup(true)).color;
+        check(c1a != c1b && c2a != c2b && c1a != c2a && c1a != c2b && c1b != c2a && c1b != c2b,
+                "Unconnected parallel tracks 6m apart get 4 distinct EdgeGroupColors (got "
+                        + c1a + "," + c1b + "," + c2a + "," + c2b + ")");
     }
 
     private static void testSingleplayerPauseClock() {
@@ -1132,11 +1165,89 @@ public final class RegressionChecks {
         boolean largeVisibleThroughWindow = FastOcclusionMath.isLargeAABBVisible(0, 50, 20, 60, 65, 80, 30.5, 51.6, 0.5, 128, opacityCache, windowWall);
         check(largeVisibleThroughWindow, "Large AABB visible through a gap/window is detected immediately");
 
-        // 6. Camera-voxel wall-clipping tolerance: camera inside/touching a block does not self-occlude step 0
+        // 6. Camera-voxel wall-clipping tolerance & air-origin snapping (never un-cull entire world inside a pillar/wall!)
         FastOcclusionMath.VoxelOpaqueSampler onlyCamBlock = (x, y, z) -> x == 0 && y == 51 && z == 0;
         opacityCache.resetCache();
         check(FastOcclusionMath.isPointVisible(0.5, 51.5, 0.5, 0.5, 51.5, 20.5, false, 0, 51, 0, 128, opacityCache, onlyCamBlock),
                 "DDA ignores opaque camera start voxel (wall-clipping tolerance)");
+
+        // 6a. Brushing through a 1x1 terracotta pillar reuses lastAir (zero movement, zero full-world un-cull bomb)
+        double[] resolved = new double[3];
+        FastOcclusionMath.VoxelOpaqueSampler singlePillar = (x, y, z) -> x == 5 && z == 5;
+        check(FastOcclusionMath.resolveAirOrigin(5.4, 51.5, 5.5, 0.0, 0.0, 1.0, 4.8, 51.5, 5.5, singlePillar, resolved)
+                && Math.abs(resolved[0] - 4.8) < 1e-9 && Math.abs(resolved[1] - 51.5) < 1e-9,
+                "Flying through a 1x1 pillar reuses lastAir origin instead of triggering full-world un-cull");
+
+        // 6b. Noclipping inside a 2-block stone tunnel ceiling (y=54..55, street air above at y=56, tunnel air below at y<=53)
+        //     looking downward into the tunnel snaps into tunnel air (y < 54), NOT up to street air (y=56):
+        //     tunnel rail stays visible, while an unrelated rail behind a sealed wall at z=30 STAYS culled!
+        FastOcclusionMath.VoxelOpaqueSampler ceilingAndSealedWall = (x, y, z) -> (y >= 54 && y <= 55) || z == 30;
+        check(FastOcclusionMath.resolveAirOrigin(0.5, 55.2, 5.5, 0.0, -0.6, 0.8, Double.NaN, Double.NaN, Double.NaN, ceilingAndSealedWall, resolved)
+                && resolved[1] < 54.0,
+                "Noclipping inside 2-block tunnel ceiling looking down snaps ray origin into tunnel air (y=" + resolved[1] + ")");
+        Rail tunnelRail = Rail.newRail(new Position(0, 50, 10), Angle.S, new Position(0, 50, 25), Angle.N,
+                Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        Rail sealedRail = Rail.newRail(new Position(0, 50, 35), Angle.S, new Position(0, 50, 50), Angle.N,
+                Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        opacityCache.resetCache();
+        check(FastOcclusionMath.isRailVisible(FastOcclusionMath.computeRailSamples(tunnelRail),
+                        resolved[0], resolved[1], resolved[2], 128, opacityCache, ceilingAndSealedWall),
+                "Tunnel rail below stone ceiling stays visible from snapped air origin");
+        check(!FastOcclusionMath.isRailVisible(FastOcclusionMath.computeRailSamples(sealedRail),
+                        resolved[0], resolved[1], resolved[2], 128, opacityCache, ceilingAndSealedWall),
+                "Sealed-room rail behind distant wall STAYS culled (no 1300-rail un-cull spike!)");
+
+        // 6c. Deeply buried camera (> 3 blocks inside solid rock, no recent lastAir) returns false -> freeze visibility
+        FastOcclusionMath.VoxelOpaqueSampler solidRock = (x, y, z) -> true;
+        check(!FastOcclusionMath.resolveAirOrigin(0.5, 20.5, 0.5, 0.0, 0.0, 1.0, Double.NaN, Double.NaN, Double.NaN, solidRock, resolved),
+                "Deeply buried camera reports buried (false) so callers freeze state instead of un-culling world");
+
+        // 7. Narrow 1-block slit between pillars keeps nearby rails & long trains visible (no pillar flicker)
+        Rail longStraight = Rail.newRail(new Position(0, 50, 12), Angle.E, new Position(80, 50, 12), Angle.W,
+                Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        FastOcclusionMath.RailSamples longSamples = FastOcclusionMath.computeRailSamples(longStraight);
+        FastOcclusionMath.VoxelOpaqueSampler pillarSlit = (x, y, z) -> z == 6 && x != 31;
+        opacityCache.resetCache();
+        check(FastOcclusionMath.isRailVisible(longSamples, 31.5, 51.6, 4.5, 128, opacityCache, pillarSlit),
+                "Fine slit fallback keeps nearby rail visible through 1-block gap between pillars");
+        opacityCache.resetCache();
+        check(FastOcclusionMath.isLargeAABBVisible(0, 50, 11, 80, 54, 14, 31.5, 51.6, 4.5, 128, opacityCache, pillarSlit),
+                "Fine slit fallback keeps long vehicle visible through 1-block gap between pillars");
+
+        // 7b. Exact Greenfield 412 m straight tunnel rail behind periodic terracotta pillars + continuous y=50 sandstone curb:
+        //     must stay visible from adjacent track (x=574.5, y=51.62, z=-1303.0), while a solid continuous wall or
+        //     buried stone roof still culls it cleanly.
+        Rail tunnel412 = Rail.newRail(new Position(579, 49, -1289), Angle.N, new Position(579, 49, -1701), Angle.S,
+                Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
+        FastOcclusionMath.RailSamples tunnel412Samples = FastOcclusionMath.computeRailSamples(tunnel412);
+        // Continuous curb at x=576 y=50; 1-block terracotta pillars every 4 blocks at y=50..53; tunnel ceiling at y=54; floor at y=48.
+        FastOcclusionMath.VoxelOpaqueSampler curbAndPillars = (x, y, z) ->
+                y <= 48 || y >= 54 || (x == 576 && (y == 50 || Math.floorMod(z, 4) != 0));
+        opacityCache.resetCache();
+        check(FastOcclusionMath.isRailVisible(tunnel412Samples, 574.5, 51.62, -1303.0, 128, opacityCache, curbAndPillars),
+                "412 m tunnel rail stays visible across y=50 curb and narrow pillar gaps");
+        // Solid wall along x=576 (no gaps at all) MUST cull the adjacent 412 m rail.
+        FastOcclusionMath.VoxelOpaqueSampler solidDivider = (x, y, z) -> y <= 48 || y >= 54 || x == 576;
+        opacityCache.resetCache();
+        check(!FastOcclusionMath.isRailVisible(tunnel412Samples, 574.5, 51.62, -1303.0, 128, opacityCache, solidDivider),
+                "412 m tunnel rail behind solid continuous wall stays culled");
+        // Standing on street surface (y=56.6) above solid ceiling (y=52..54) MUST NOT see underground 412 m rail (even via y+2.15 probe).
+        FastOcclusionMath.VoxelOpaqueSampler buriedUnderStreet = (x, y, z) -> y >= 51 && y <= 54;
+        opacityCache.resetCache();
+        check(!FastOcclusionMath.isRailVisible(tunnel412Samples, 574.5, 56.62, -1303.0, 128, opacityCache, buriedUnderStreet),
+                "Underground 412 m rail stays strictly culled from street above solid roof");
+
+        // 8. Temporal cull hysteresis: instant reveal, keeps visible across brief pillar shadow, culls after grace window
+        long grace = FastOcclusionMath.DEFAULT_CULL_HYSTERESIS_NANOS;
+        long t0 = 1_000_000_000L;
+        check(FastOcclusionMath.shouldRenderAfterHysteresis(false, true, 0L, t0, grace),
+                "Hysteresis reveals hidden object immediately on first visible result");
+        check(FastOcclusionMath.shouldRenderAfterHysteresis(true, false, t0, t0 + 100_000_000L, grace),
+                "Hysteresis keeps visible object rendered across brief 100ms pillar pass");
+        check(!FastOcclusionMath.shouldRenderAfterHysteresis(true, false, t0, t0 + grace, grace),
+                "Hysteresis culls object once occluded continuously past grace window");
+        check(!FastOcclusionMath.shouldRenderAfterHysteresis(false, false, t0, t0 + 50_000_000L, grace),
+                "Hysteresis keeps already-hidden object culled");
     }
 
     private static void testSeatFloorSafeguard() {
@@ -1217,6 +1328,27 @@ public final class RegressionChecks {
         double cruiseStep = VehicleStopSmoothing.computeSmoothStep(16L, 0.025, 0.0, 0.15);
         check(Math.abs(cruiseStep - 16.0 * (0.025 / 10.0)) < 1e-9,
                 "Cruise speed preserves MTR speed/10 smoothing rate");
+    }
+
+    private static void testDoorClosingReservationLock() {
+        check(!EmtraSignalNetwork.shouldReserveOnScout(false, false, 0L, -1),
+                "Never reserves when reserveRail is false");
+        check(EmtraSignalNetwork.shouldReserveOnScout(true, false, 0L, -1),
+                "Moving vehicle reserves forward signals");
+        check(EmtraSignalNetwork.shouldReserveOnScout(true, true, 0L, -1),
+                "Stopped vehicle with doorCooldown == 0 reserves forward signals");
+        check(!EmtraSignalNetwork.shouldReserveOnScout(true, true, 4200L, 1),
+                "Dwelling vehicle with open doors must NOT reserve forward switches");
+        check(!EmtraSignalNetwork.shouldReserveOnScout(true, true, 4200L, -1),
+                "Vehicle held by driver doorOverride (doorCooldown == 4200) must NOT reserve forward switches");
+        check(EmtraSignalNetwork.shouldReserveOnScout(true, true, 4150L, -1),
+                "Departing vehicle actively closing doors (doorCooldown < 4200, doorMultiplier <= 0) reserves exit path");
+        check(EmtraSignalNetwork.shouldReserveOnScout(true, true, 50L, -1),
+                "Departing vehicle near end of doorCooldown reserves exit path");
+        check(!EmtraSignalNetwork.shouldReserveOnScout(true, true, 2000L, 1),
+                "Stopped vehicle with doors reopening must NOT reserve exit path");
+        check(!EmtraSignals.hasActiveSimulators(),
+                "Headless environment reports no active simulators before simulator startup");
     }
 
     private static void check(boolean ok, String description) {

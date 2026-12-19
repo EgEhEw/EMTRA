@@ -49,9 +49,9 @@ import java.util.function.BiConsumer;
  */
 public final class RailRenderCache {
 
-	private static final long RECAPTURE_NANOS = 5_000_000_000L;
+	private static final long RECAPTURE_NANOS = 20_000_000_000L;
 	private static final long BAN_NANOS = 30_000_000_000L;
-	private static final long FORGET_NANOS = 10_000_000_000L;
+	private static final long FORGET_NANOS = 20_000_000_000L;
 	/** Retry interval while some of a rail's models are still loading. */
 	private static final long INCOMPLETE_RETRY_NANOS = 100_000_000L;
 
@@ -71,7 +71,11 @@ public final class RailRenderCache {
 		final long sectionKey;
 		/** Reused per-pass VertexAttributeState to avoid allocating Matrix4f + VertexAttributeState per rail segment per frame. */
 		VertexAttributeState mainState;
+		int mainStateColor;
+		int mainStateLight;
 		VertexAttributeState shadowState;
+		int shadowStateColor;
+		int shadowStateLight;
 
 		Instance(OptimizedRenderer renderer, OptimizedModel model, Matrix4f matrix, double offsetX, double offsetY, double offsetZ, int color, int light, ClientWorld world, BlockPos lightPos) {
 			this.renderer = renderer;
@@ -91,16 +95,21 @@ public final class RailRenderCache {
 		}
 
 		VertexAttributeState stateFor(boolean shadow) {
-			VertexAttributeState state = shadow ? shadowState : mainState;
-			if (state == null || state.color == null || state.color != color || state.lightmapUV == null || state.lightmapUV != light) {
-				state = new VertexAttributeState(color, light, new org.mtr.mapping.holder.Matrix4f(new Matrix4f()));
-				if (shadow) {
-					shadowState = state;
-				} else {
-					mainState = state;
+			// Compare raw packed light rather than state.lightmapUV (VertexAttributeState constructor swaps UV bits!).
+			if (shadow) {
+				if (shadowState == null || shadowStateColor != color || shadowStateLight != light) {
+					shadowState = new VertexAttributeState(color, light, new org.mtr.mapping.holder.Matrix4f(new Matrix4f()));
+					shadowStateColor = color;
+					shadowStateLight = light;
 				}
+				return shadowState;
 			}
-			return state;
+			if (mainState == null || mainStateColor != color || mainStateLight != light) {
+				mainState = new VertexAttributeState(color, light, new org.mtr.mapping.holder.Matrix4f(new Matrix4f()));
+				mainStateColor = color;
+				mainStateLight = light;
+			}
+			return mainState;
 		}
 
 		/** Same light MTR computes for the segment every frame: packed block and sky light at the segment start. */
@@ -363,6 +372,10 @@ public final class RailRenderCache {
 		frameHook = true;
 		frameId++;
 		frameNanos = System.nanoTime();
+	}
+
+	public static long currentFrameId() {
+		return frameId;
 	}
 
 	private static long now() {

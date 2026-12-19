@@ -29,6 +29,7 @@
     "CustomResourceLoaderSignalMixin",
     "InitBlockPosMixin",
     "MsdRigidCatenaryMixin",
+    "MsdCatenaryMixin",
     "DynamicVehicleModelMixin",
     "VehicleModelAccessor",
     "ModelPropertiesPartInvoker",
@@ -69,7 +70,8 @@
     "JcmClassShutterMixin",
     "RenderLiftsModelCacheMixin",
     "PersistentVehicleDataMixin",
-    "VehicleExtensionSmoothingMixin"
+    "VehicleExtensionSmoothingMixin",
+    "RenderVehiclesOcclusionMixin"
   ],
   "injectors": {
     "defaultRequire": 0

@@ -21,6 +21,15 @@ public final class FastOcclusionCullingInstance extends OcclusionCullingInstance
 	private final int reach;
 	private final FastCullingDataProvider dataProvider;
 	private final SparseOcclusionCache opacityCache;
+	private final double[] resolvedViewer = new double[3];
+	private int cachedCamX = Integer.MIN_VALUE;
+	private int cachedCamY = Integer.MIN_VALUE;
+	private int cachedCamZ = Integer.MIN_VALUE;
+	private boolean cachedViewerValid;
+	private boolean cachedViewerShifted;
+	private double hintAirX = Double.NaN, hintAirY = Double.NaN, hintAirZ = Double.NaN;
+	private double hintFwdX, hintFwdY, hintFwdZ;
+	private final Vec3d shiftedViewerVec = new Vec3d(0.0D, 0.0D, 0.0D);
 
 	public FastOcclusionCullingInstance(int reach, FastCullingDataProvider dataProvider) {
 		super(reach, dataProvider, new SparseOcclusionCache(reach), 0.5D);
@@ -42,9 +51,24 @@ public final class FastOcclusionCullingInstance extends OcclusionCullingInstance
 	}
 
 	public void preparePass(ClientWorld world) {
+		preparePass(world, 0.0D, 0.0D, 0.0D, Double.NaN, Double.NaN, Double.NaN);
+	}
+
+	public void preparePass(ClientWorld world, double fwdX, double fwdY, double fwdZ, double lastAirX, double lastAirY, double lastAirZ) {
 		dataProvider.beginPass(world);
 		super.resetCache();
 		opacityCache.resetCache();
+		cachedCamX = Integer.MIN_VALUE;
+		cachedCamY = Integer.MIN_VALUE;
+		cachedCamZ = Integer.MIN_VALUE;
+		cachedViewerValid = false;
+		cachedViewerShifted = false;
+		hintFwdX = fwdX;
+		hintFwdY = fwdY;
+		hintFwdZ = fwdZ;
+		hintAirX = lastAirX;
+		hintAirY = lastAirY;
+		hintAirZ = lastAirZ;
 	}
 
 	@Override
@@ -53,21 +77,51 @@ public final class FastOcclusionCullingInstance extends OcclusionCullingInstance
 		opacityCache.resetCache();
 	}
 
+	private boolean resolveEffectiveViewer(Vec3d viewerPosition) {
+		final int vx = (int) Math.floor(viewerPosition.x);
+		final int vy = (int) Math.floor(viewerPosition.y);
+		final int vz = (int) Math.floor(viewerPosition.z);
+		if (vx != cachedCamX || vy != cachedCamY || vz != cachedCamZ) {
+			cachedCamX = vx;
+			cachedCamY = vy;
+			cachedCamZ = vz;
+			cachedViewerValid = FastOcclusionMath.resolveAirOrigin(
+					viewerPosition.x, viewerPosition.y, viewerPosition.z,
+					hintFwdX, hintFwdY, hintFwdZ,
+					hintAirX, hintAirY, hintAirZ,
+					dataProvider, resolvedViewer
+			);
+			cachedViewerShifted = cachedViewerValid
+					&& (resolvedViewer[0] != viewerPosition.x || resolvedViewer[1] != viewerPosition.y || resolvedViewer[2] != viewerPosition.z);
+			if (cachedViewerShifted) {
+				shiftedViewerVec.x = resolvedViewer[0];
+				shiftedViewerVec.y = resolvedViewer[1];
+				shiftedViewerVec.z = resolvedViewer[2];
+			}
+		}
+		return cachedViewerValid;
+	}
+
 	@Override
 	public boolean isAABBVisible(Vec3d aabbMin, Vec3d aabbMax, Vec3d viewerPosition) {
 		if (aabbMin == null || aabbMax == null || viewerPosition == null) {
 			return true;
 		}
+		// When camera clips into a solid pillar or tunnel roof, raycast from the nearest air pocket (never un-cull 360°!).
+		if (!resolveEffectiveViewer(viewerPosition)) {
+			return false;
+		}
+		final Vec3d effectiveViewer = cachedViewerShifted ? shiftedViewerVec : viewerPosition;
 		final long spanX = Math.max(1L, (long) Math.floor(aabbMax.x + 0.5D) - (long) Math.floor(aabbMin.x - 0.5D) + 1L);
 		final long spanY = Math.max(1L, (long) Math.floor(aabbMax.y + 0.5D) - (long) Math.floor(aabbMin.y - 0.5D) + 1L);
 		final long spanZ = Math.max(1L, (long) Math.floor(aabbMax.z + 0.5D) - (long) Math.floor(aabbMin.z - 0.5D) + 1L);
 		if (spanX <= 16L && spanY <= 16L && spanZ <= 16L && (spanX * spanY * spanZ) <= SMALL_AABB_VOLUME_LIMIT) {
-			return super.isAABBVisible(aabbMin, aabbMax, viewerPosition);
+			return super.isAABBVisible(aabbMin, aabbMax, effectiveViewer);
 		}
 		return FastOcclusionMath.isLargeAABBVisible(
 				aabbMin.x, aabbMin.y, aabbMin.z,
 				aabbMax.x, aabbMax.y, aabbMax.z,
-				viewerPosition.x, viewerPosition.y, viewerPosition.z,
+				effectiveViewer.x, effectiveViewer.y, effectiveViewer.z,
 				reach, opacityCache, dataProvider
 		);
 	}

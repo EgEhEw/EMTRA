@@ -7,6 +7,7 @@ import com.egehew.emtra.duck.IDepotAlternatePaths;
 import com.egehew.emtra.duck.ISidingVehicles;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.duck.IVehicleExtraData;
+import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
 import com.egehew.emtra.signal.SignalConfig;
 import org.mtr.core.Main;
@@ -475,6 +476,23 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 			return;
 		}
 
+		final double deceleration = vehicleExtraData.getDeceleration();
+		final double safeStoppingDistance = (speed > 0.0D && deceleration > 0.0D)
+				? (0.5D * speed * speed / deceleration)
+				: 0.0D;
+
+		// Create-style best-candidate selection: evaluate ALL valid alternate paths and pick the lowest-cost
+		// (clearest signal state, then shortest branch) option strictly better than staying on the current branch.
+		AlternatePath bestAltPath = null;
+		int bestDivCurrentIndex = -1;
+		int bestDivAltIndex = -1;
+		int bestAltPlatformStartIndex = -1;
+		int bestMergeCurrentIndex = -1;
+		int bestMergeAltIndex = -1;
+		boolean bestIsWrapAroundMerge = false;
+		int bestAltPenalty = Integer.MAX_VALUE;
+		double bestAltCost = Double.MAX_VALUE;
+
 		for (final AlternatePath altPath : alternatePaths) {
 			if (altPath.alternatePath.isEmpty() || altPath.stopIndex != upcomingPlatformPathData.getStopIndex() || altPath.alternatePlatformId == upcomingPlatformId) {
 				continue;
@@ -510,10 +528,6 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 
 			final double divergenceDistance = vehicleExtraData.immutablePath.get(divCurrentIndex).getStartDistance();
 			final double distanceToDivergence = divergenceDistance - railProgress;
-			final double deceleration = vehicleExtraData.getDeceleration();
-			final double safeStoppingDistance = (speed > 0.0D && deceleration > 0.0D)
-					? (0.5D * speed * speed / deceleration)
-					: 0.0D;
 
 			// Never divert once the vehicle's front has reached or passed the switch divergence point.
 			if (railProgress >= divergenceDistance - 0.1D) {
@@ -532,17 +546,16 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 
 			final int upcomingPlatformEndIndex = RoutingPathData.findPlatformEnd(vehicleExtraData.immutablePath, upcomingPlatformIndex);
 
-			boolean currentBranchOccupied = emtra$isBranchPhysicallyOccupied(
-					vehicleExtraData.immutablePath, divCurrentIndex, upcomingPlatformEndIndex, upcomingPlatformId, vehiclePositions
-			);
-
-			// If current branch is not physically occupied, check if another vehicle AHEAD of us is claiming this platform
-			if (!currentBranchOccupied && emtra$isCurrentPlatformClaimedAhead(upcomingPlatformId, distanceToDivergence)) {
-				currentBranchOccupied = true;
+			int currentPenalty = EmtraSignalNetwork.BRANCH_PENALTY_CLEAR;
+			if (emtra$isBranchPhysicallyOccupied(vehicleExtraData.immutablePath, divCurrentIndex, upcomingPlatformEndIndex, upcomingPlatformId, vehiclePositions)
+					|| emtra$isCurrentPlatformClaimedAhead(upcomingPlatformId, distanceToDivergence)) {
+				currentPenalty = EmtraSignalNetwork.BRANCH_PENALTY_BLOCKED;
+			} else {
+				currentPenalty = EmtraSignals.evaluateBranchSignalPenalty(data, vehicleExtraData.immutablePath, divCurrentIndex, upcomingPlatformEndIndex, id);
 			}
 
-			// If current platform track is physically free and not claimed ahead, stay on it!
-			if (!currentBranchOccupied) {
+			// Stay on primary whenever its track and leading signals are clear/green!
+			if (currentPenalty <= EmtraSignalNetwork.BRANCH_PENALTY_CLEAR) {
 				continue;
 			}
 
@@ -634,42 +647,70 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 				continue;
 			}
 
-			// Also reject alternate branches whose switch/throat OR platform Create signal block (including intersecting crossings)
-			// is occupied or reserved by another vehicle.
-			if (EmtraSignals.isPathRangeBlocked(data, altPath.alternatePath, divAltIndex, altPlatformEndIndex, id)) {
+			// Create-style signal check across the entire switch/throat AND alternate platform (including forced-RED & crossing locks).
+			final int altSignalPenalty = EmtraSignals.evaluateBranchSignalPenalty(data, altPath.alternatePath, divAltIndex, altPlatformEndIndex, id);
+			if (altSignalPenalty >= EmtraSignalNetwork.BRANCH_PENALTY_BLOCKED || altSignalPenalty >= currentPenalty) {
 				continue;
 			}
 
-			final RoutingPathData.SpliceResult spliced = RoutingPathData.spliceAlternatePath(
-					vehicleExtraData.immutablePath,
-					altPath.alternatePath,
-					divCurrentIndex,
-					divAltIndex,
-					altPlatformStartIndex,
-					mergeCurrentIndex,
-					mergeAltIndex,
-					isWrapAroundMerge,
-					oldRepeat1,
-					oldRepeat2,
-					vehicleLength,
-					data
-			);
-
-			// Never shrink immutablePath below the caller's live currentIndex (prevents writeVehiclePositions OOB).
-			if (spliced.path.size() <= currentIndex) {
-				continue;
+			final double altBranchLen = Math.max(0.0D,
+					altPath.alternatePath.get(altPlatformEndIndex).getEndDistance()
+							- altPath.alternatePath.get(divAltIndex).getStartDistance());
+			final double altCost = altSignalPenalty + altBranchLen * 0.01D;
+			if (altPenaltyBetter(altSignalPenalty, altCost, bestAltPenalty, bestAltCost)) {
+				bestAltPath = altPath;
+				bestDivCurrentIndex = divCurrentIndex;
+				bestDivAltIndex = divAltIndex;
+				bestAltPlatformStartIndex = altPlatformStartIndex;
+				bestMergeCurrentIndex = mergeCurrentIndex;
+				bestMergeAltIndex = mergeAltIndex;
+				bestIsWrapAroundMerge = isWrapAroundMerge;
+				bestAltPenalty = altSignalPenalty;
+				bestAltCost = altCost;
 			}
-
-			PathData.writePathCache(spliced.path, data, transportMode);
-			final var oldPath = vehicleExtraData.immutablePath;
-			duckExtraData.emtra$setPath(spliced.path, spliced.repeatIndex1, spliced.repeatIndex2, spliced.totalDistance);
-			MagicMtrCompat.alignTimetable((Vehicle) (Object) this, oldPath, vehicleExtraData.immutablePath, divCurrentIndex);
-			setNextStoppingIndex();
-			stoppingCooldown = 0;
-			EmtraSignals.clearVehicleReservations(data, id);
-			emtra$lastDiversionSimMillis = simNow;
-			Main.LOGGER.info("Vehicle {} diverted to alternate platform {} at stop {}", id, altPath.alternatePlatformId, altPath.stopIndex);
-			break;
 		}
+
+		if (bestAltPath == null) {
+			return;
+		}
+
+		final IVehicleExtraData duckExtraData = (IVehicleExtraData) (Object) vehicleExtraData;
+		final long oldRepeat1 = duckExtraData.emtra$getRepeatIndex1();
+		final long oldRepeat2 = duckExtraData.emtra$getRepeatIndex2();
+		final double vehicleLength = vehicleExtraData.getTotalVehicleLength();
+		final RoutingPathData.SpliceResult spliced = RoutingPathData.spliceAlternatePath(
+				vehicleExtraData.immutablePath,
+				bestAltPath.alternatePath,
+				bestDivCurrentIndex,
+				bestDivAltIndex,
+				bestAltPlatformStartIndex,
+				bestMergeCurrentIndex,
+				bestMergeAltIndex,
+				bestIsWrapAroundMerge,
+				oldRepeat1,
+				oldRepeat2,
+				vehicleLength,
+				data
+		);
+
+		// Never shrink immutablePath below the caller's live currentIndex (prevents writeVehiclePositions OOB).
+		if (spliced.path.size() <= currentIndex) {
+			return;
+		}
+
+		PathData.writePathCache(spliced.path, data, transportMode);
+		final var oldPath = vehicleExtraData.immutablePath;
+		duckExtraData.emtra$setPath(spliced.path, spliced.repeatIndex1, spliced.repeatIndex2, spliced.totalDistance);
+		MagicMtrCompat.alignTimetable((Vehicle) (Object) this, oldPath, vehicleExtraData.immutablePath, bestDivCurrentIndex);
+		setNextStoppingIndex();
+		stoppingCooldown = 0;
+		EmtraSignals.clearVehicleReservations(data, id);
+		emtra$lastDiversionSimMillis = simNow;
+		Main.LOGGER.info("Vehicle {} diverted to alternate platform {} at stop {} (signalPenalty={})", id, bestAltPath.alternatePlatformId, bestAltPath.stopIndex, bestAltPenalty);
+	}
+
+	@Unique
+	private static boolean altPenaltyBetter(int penalty, double cost, int bestPenalty, double bestCost) {
+		return penalty < bestPenalty || (penalty == bestPenalty && cost < bestCost);
 	}
 }

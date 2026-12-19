@@ -122,9 +122,14 @@ public abstract class VehicleSignalMixin extends VehicleSchema implements ISigna
 			return;
 		}
 		final boolean isDeparting = speed <= 0.0D;
-		// While stopped at a platform with doors still open/closing (doorCooldown > 0), MTR will NOT start moving yet;
-		// avoid reserving switches/crossings until the train can actually depart on this tick (matches Create).
-		final boolean effectiveReserve = reserveRail && (!isDeparting || doorCooldown == 0L);
+		// Reserve while moving, when ready to roll (doorCooldown == 0), or once doors are actively closing to depart
+		// so another train cannot steal the exit crossover during the 4.2s door-close countdown and trap closed doors.
+		final boolean effectiveReserve = EmtraSignalNetwork.shouldReserveOnScout(
+				reserveRail,
+				isDeparting,
+				doorCooldown,
+				vehicleExtraData.getDoorMultiplier()
+		);
 		final double deceleration = vehicleExtraData.getDeceleration();
 		final double safeStoppingDistance = (!isDeparting && deceleration > 0.0D)
 				? (0.5D * speed * speed / deceleration)

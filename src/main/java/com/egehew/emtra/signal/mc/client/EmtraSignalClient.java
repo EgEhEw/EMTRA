@@ -2,6 +2,7 @@ package com.egehew.emtra.signal.mc.client;
 
 import com.egehew.emtra.EmtraMod;
 import com.egehew.emtra.signal.EmtraPauseState;
+import com.egehew.emtra.signal.EmtraSignals;
 import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalType;
@@ -55,11 +56,16 @@ public final class EmtraSignalClient {
 		REGISTRY_CLIENT.setupPackets(new Identifier(EmtraMod.MOD_ID, "packet"));
 		REGISTRY_CLIENT.registerBlockEntityRenderer(EmtraRegistry.SIGNAL_BOX_ENTITY, RenderSignalBox::new);
 		REGISTRY_CLIENT.eventRegistryClient.registerEndClientTick(() -> {
-			EmtraPauseState.pollClientPaused(MinecraftClient.getInstance().isPaused());
+			final MinecraftClient client = MinecraftClient.getInstance();
+			if (client.getWorldMapped() != null) {
+				EmtraPauseState.pollClientPaused(client.isPaused());
+			}
 			EmtraSignalTargetingClient.tick();
 		});
 		REGISTRY_CLIENT.eventRegistryClient.registerClientDisconnect(() -> {
-			EmtraPauseState.reset();
+			if (!EmtraSignals.hasActiveSimulators()) {
+				EmtraPauseState.reset();
+			}
 			EmtraSignalClientCache.clear();
 		});
 		REGISTRY_CLIENT.init();

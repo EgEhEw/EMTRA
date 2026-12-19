@@ -20,6 +20,7 @@ import org.mtr.mapping.render.model.Face;
 import org.mtr.mapping.render.model.RawMesh;
 import org.mtr.mapping.render.model.RawModel;
 import org.mtr.mapping.render.object.VertexArray;
+import org.mtr.mapping.render.shader.ModShaderHandler;
 import org.mtr.mapping.render.tool.GlStateTracker;
 import org.mtr.mapping.render.vertex.Vertex;
 import org.mtr.mapping.render.vertex.VertexAttributeMapping;
@@ -51,9 +52,14 @@ import java.util.function.BiConsumer;
  */
 public final class CatenaryCache {
 
-	private static final long RECAPTURE_NANOS = 5_000_000_000L;
-	private static final long FORGET_NANOS = 10_000_000_000L;
+	/** Geometry of MSD RigidCatenaryMath/CatenaryMath is immutable; keep GPU VBOs warm and rely on LightEvents for lighting. */
+	private static final long RECAPTURE_NANOS = 60_000_000_000L;
+	private static final long FORGET_NANOS = 30_000_000_000L;
 	private static final long BAN_NANOS = 30_000_000_000L;
+	/** Per-frame GPU upload budget so entering a tunnel never stalls the render thread with dozens of VBO builds in 1 frame. */
+	private static final int MAX_BUILDS_PER_FRAME = 2;
+	private static final long MAX_BUILD_NANOS_PER_FRAME = 1_000_000L; // 1.0 ms cap
+	private static final int MAX_RECAPTURES_PER_FRAME = 2;
 	/** Fallback poll; light changes normally arrive through LightEvents within a frame. */
 	private static final long LIGHT_CHECK_NANOS = 2_000_000_000L;
 	/** A rise in sky light is accepted only once it stayed this long (missing light data briefly reads as 15). */
@@ -136,8 +142,14 @@ public final class CatenaryCache {
 	private static VertexAttributeMapping mapping;
 	private static OptimizedRenderer renderer;
 	private static final Matrix4f SAVED = new Matrix4f();
+	private static long budgetFrameId = -1L;
+	private static int buildsThisFrame;
+	private static long buildNanosThisFrame;
+	private static int recapturesThisFrame;
+	private static Field catenaryTypeField;
+	private static boolean catenaryTypeFieldChecked;
 
-	// ---- MSD RigidCatenaryMath.render(callback) ----
+	// ---- MSD RigidCatenaryMath / CatenaryMath render(callback) ----
 
 	/**
 	 * Only MSD's own rail renderer draws through the cache. Scripts and other mods call the same render method to read
@@ -155,9 +167,68 @@ public final class CatenaryCache {
 		return callback == null || MSD_RENDERER.get(callback.getClass());
 	}
 
+	/**
+	 * Skips line-only MSD CatenaryMath instances (ELECTRIC / NONE) which draw via {@code QueuedRenderLayer.LINES}
+	 * inside MainRenderer execution rather than textured EXTERIOR quads.
+	 */
+	private static boolean isSupportedCatenaryMath(Object math) {
+		if (math == null) {
+			return false;
+		}
+		final Class<?> cls = math.getClass();
+		if (!"top.mcmtr.core.data.CatenaryMath".equals(cls.getName())) {
+			return true;
+		}
+		if (!catenaryTypeFieldChecked) {
+			catenaryTypeFieldChecked = true;
+			try {
+				final Field f = cls.getDeclaredField("catenaryType");
+				f.setAccessible(true);
+				catenaryTypeField = f;
+			} catch (Throwable ignored) {
+				catenaryTypeField = null;
+			}
+		}
+		if (catenaryTypeField == null) {
+			return false;
+		}
+		try {
+			final Object type = catenaryTypeField.get(math);
+			if (type == null) {
+				return false;
+			}
+			final String name = type.toString();
+			return "CATENARY".equals(name) || "RIGID_SOFT_CATENARY".equals(name);
+		} catch (Throwable ignored) {
+			return false;
+		}
+	}
+
+	private static void refreshFrameBudget() {
+		final long fid = RailRenderCache.currentFrameId();
+		if (fid != budgetFrameId) {
+			budgetFrameId = fid;
+			buildsThisFrame = 0;
+			buildNanosThisFrame = 0L;
+			recapturesThisFrame = 0;
+		}
+	}
+
+	private static boolean canBuildThisFrame(boolean shadowPass) {
+		return !shadowPass && buildsThisFrame < MAX_BUILDS_PER_FRAME && buildNanosThisFrame < MAX_BUILD_NANOS_PER_FRAME;
+	}
+
+	private static boolean buildBudgeted(Entry entry, Capture capture, long now) {
+		final long start = System.nanoTime();
+		final boolean ok = build(entry, capture, now);
+		buildsThisFrame++;
+		buildNanosThisFrame += Math.max(0L, System.nanoTime() - start);
+		return ok;
+	}
+
 	/** @return true to cancel MSD's drawing this frame (drawn from the cache instead) */
 	public static boolean beforeRender(Object math, Object callback) {
-		if (!isMsdRenderer(callback)) {
+		if (!isMsdRenderer(callback) || executing != null || !isSupportedCatenaryMath(math)) {
 			return false;
 		}
 		scheduling = null;
@@ -165,6 +236,8 @@ public final class CatenaryCache {
 		if (!EmtraClientConfig.RENDER_CATENARY_CACHE || broken || !RenderSystem.isOnRenderThread() || !OptimizedRenderer.hasOptimizedRendering()) {
 			return false;
 		}
+		refreshFrameBudget();
+		final boolean shadowPass = ModShaderHandler.renderingShadows();
 		final long now = System.nanoTime();
 		sweep(now);
 		Entry entry = CACHE.get(math);
@@ -180,24 +253,35 @@ public final class CatenaryCache {
 		if (pending != null && pending.executed < pending.scheduled && now - pending.started > 2_000_000_000L) {
 			entry.pending = null; // the scheduled draws never ran; try again later
 		} else if (pending != null && pending.executed >= pending.scheduled) {
-			entry.pending = null;
-			if (pending.failed || pending.scheduled == 0 || pending.quads.isEmpty() || !build(entry, pending, now)) {
+			if (pending.failed || pending.scheduled == 0 || pending.quads.isEmpty()) {
+				entry.pending = null;
 				entry.release();
 				entry.bannedUntil = now + BAN_NANOS;
 				return false;
 			}
-			entry.nextCapture = now + RECAPTURE_NANOS + (System.identityHashCode(math) & 0x7FF) * 1_000_000L;
-			entry.lightChecked = now;
-		} else if (entry.ready() && entry.built != null && (now - entry.lightChecked > LIGHT_CHECK_NANOS || entry.lightChanged())) {
-			entry.lightChecked = now + (System.identityHashCode(math) & 0xFF) * 1_000_000L;
-			entry.lightEpoch = LightEvents.current();
-			if (!Arrays.equals(filteredLights(entry, entry.built, now), entry.lights) && !build(entry, entry.built, now)) {
-				entry.release();
-				entry.bannedUntil = now + BAN_NANOS;
-				return false;
+			if (canBuildThisFrame(shadowPass)) {
+				entry.pending = null;
+				if (!buildBudgeted(entry, pending, now)) {
+					entry.release();
+					entry.bannedUntil = now + BAN_NANOS;
+					return false;
+				}
+				entry.nextCapture = now + RECAPTURE_NANOS + (System.identityHashCode(math) & 0x3FFF) * 1_000_000L;
+				entry.lightChecked = now;
+			}
+			// Else: budget exhausted for this frame; keep entry.pending for next frame (and draw existing cached model if ready).
+		} else if (entry.ready() && entry.built != null && !shadowPass && (now - entry.lightChecked > LIGHT_CHECK_NANOS || entry.lightChanged())) {
+			if (canBuildThisFrame(false)) {
+				entry.lightChecked = now + (System.identityHashCode(math) & 0xFF) * 1_000_000L;
+				entry.lightEpoch = LightEvents.current();
+				if (!Arrays.equals(filteredLights(entry, entry.built, now), entry.lights) && !buildBudgeted(entry, entry.built, now)) {
+					entry.release();
+					entry.bannedUntil = now + BAN_NANOS;
+					return false;
+				}
 			}
 		}
-		if (entry.ready() && now < entry.nextCapture) {
+		if (entry.ready() && (now < entry.nextCapture || shadowPass || entry.pending != null || recapturesThisFrame >= MAX_RECAPTURES_PER_FRAME)) {
 			final Entry drawn = entry;
 			wrapping = true;
 			try {
@@ -208,7 +292,10 @@ public final class CatenaryCache {
 			statCached++;
 			return true;
 		}
-		if (entry.pending == null) {
+		if (entry.pending == null && !shadowPass) {
+			if (entry.ready()) {
+				recapturesThisFrame++;
+			}
 			entry.pending = new Capture();
 			scheduling = entry.pending;
 			statCaptured++;

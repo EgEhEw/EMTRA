@@ -57,7 +57,10 @@ public abstract class MainRendererMixin {
 	/** Exact milliseconds of this frame, 0 while singleplayer is paused, or -1 to keep MTR's own value. */
 	@Unique
 	private static long emtra$measureFrame() {
-		final boolean paused = EmtraPauseState.pollClientPaused(MinecraftClient.getInstance().isPaused());
+		final MinecraftClient client = MinecraftClient.getInstance();
+		final boolean paused = client.getWorldMapped() != null
+				? EmtraPauseState.pollClientPaused(client.isPaused())
+				: EmtraPauseState.isSingleplayerPaused();
 		if (paused || EmtraPauseState.consumeJustResumedClient()) {
 			emtra$lastFrameNanos = System.nanoTime();
 			emtra$carryNanos = 0;

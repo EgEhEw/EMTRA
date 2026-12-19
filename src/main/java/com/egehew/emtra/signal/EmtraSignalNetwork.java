@@ -72,8 +72,16 @@ public final class EmtraSignalNetwork {
 	private static final double MAX_ENTRY_RESERVE_DISTANCE = 6.0D;
 	private static final double MAX_CHAIN_RESERVE_DISTANCE = 12.0D;
 
+	/** Create-style alternate-platform branch signal penalties. */
+	public static final int BRANCH_PENALTY_CLEAR = 0;
+	public static final int BRANCH_PENALTY_YELLOW = 500;
+	public static final int BRANCH_PENALTY_BLOCKED = 2000;
+
 	private static final double EPS = 1.0E-3D;
 	private static final double CROSSING_MAX_DY = 1.5D;
+	private static final double NEARBY_COLOR_XZ_DIST = 18.0D;
+	private static final double NEARBY_COLOR_Y_DIST = 6.0D;
+	private static final double ANGLE_MATCH_TOLERANCE_DEG = 1.0D;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
 	private final Map<UUID, SignalBoundary> boundaries = new LinkedHashMap<>();
@@ -257,6 +265,78 @@ public final class EmtraSignalNetwork {
 	private boolean isGroupBlockedUnless(@Nullable UUID groupId, long vehicleId) {
 		final SignalGroup g = groupId == null ? null : groups.get(groupId);
 		return g != null && !g.atoZone && g.isOccupiedUnlessVehicle(vehicleId);
+	}
+
+	/**
+	 * Evaluates a candidate path branch {@code path[startIdx..endIdx]} using Create-style signalling penalties:
+	 * <ul>
+	 *   <li>{@link #BRANCH_PENALTY_BLOCKED} (2000): any non-ATO block (or intersecting crossing) is occupied/reserved
+	 *       by another vehicle, or a facing entry/chain signal strictly before the platform exit is redstone-forced
+	 *       {@code RED} or currently {@code RED} (unless solely held by {@code vehicleId}).</li>
+	 *   <li>{@link #BRANCH_PENALTY_YELLOW} (500): a facing {@code CROSS_SIGNAL} strictly before the platform exit
+	 *       shows {@code YELLOW} (partial downstream block).</li>
+	 *   <li>{@link #BRANCH_PENALTY_CLEAR} (0): path is clear and green/ATO.</li>
+	 * </ul>
+	 */
+	public int evaluateBranchSignalPenalty(List<PathData> path, int startIdx, int endIdx, long vehicleId) {
+		if (boundaries.isEmpty() || path == null || path.isEmpty()) {
+			return BRANCH_PENALTY_CLEAR;
+		}
+		if (isPathRangeBlocked(path, startIdx, endIdx, vehicleId)) {
+			return BRANCH_PENALTY_BLOCKED;
+		}
+		int penalty = BRANCH_PENALTY_CLEAR;
+		final int loIdx = Math.max(0, startIdx);
+		final int hiIdx = Math.min(path.size() - 1, endIdx);
+		for (int i = loIdx; i <= hiIdx; i++) {
+			final PathData pd = path.get(i);
+			final Rail rail = pd == null ? null : pd.getRail();
+			if (rail == null) {
+				continue;
+			}
+			final List<SignalBoundary> list = railBoundaries.get(rail.getHexId());
+			if (list == null || list.isEmpty()) {
+				continue;
+			}
+			final double len = pd.getRailLength();
+			final boolean enteringForward = !pd.reversePositions;
+			final boolean trimAtExitSignal = (i == hiIdx);
+			for (final SignalBoundary boundary : list) {
+				if (!boundary.hasBoxes(enteringForward)) {
+					continue;
+				}
+				// On the final platform rail, ignore exit signals in the exit half (they guard leaving, not entering).
+				if (trimAtExitSignal) {
+					if (enteringForward && boundary.position >= len * 0.5D) {
+						continue;
+					}
+					if (!enteringForward && boundary.position <= len * 0.5D) {
+						continue;
+					}
+				}
+				if (boundary.isForcedRed(enteringForward)) {
+					return BRANCH_PENALTY_BLOCKED;
+				}
+				final SignalType type = boundary.getType(enteringForward);
+				if (type == SignalType.ATO_SIGNAL) {
+					continue;
+				}
+				final SignalState state = boundary.getState(enteringForward);
+				if (state == SignalState.RED) {
+					final UUID enteringGroupId = boundary.getGroup(enteringForward);
+					final SignalGroup g = enteringGroupId == null ? null : groups.get(enteringGroupId);
+					final boolean heldOnlyBySelf = g != null
+							&& !g.isOccupiedUnlessVehicle(vehicleId)
+							&& (g.occupyingVehicles.contains(vehicleId) || g.reservedByVehicleId == vehicleId);
+					if (!heldOnlyBySelf) {
+						return BRANCH_PENALTY_BLOCKED;
+					}
+				} else if (state == SignalState.YELLOW && type == SignalType.CROSS_SIGNAL) {
+					penalty = Math.max(penalty, BRANCH_PENALTY_YELLOW);
+				}
+			}
+		}
+		return penalty;
 	}
 
 	/**
@@ -555,8 +635,8 @@ public final class EmtraSignalNetwork {
 		detectRailCrossings(data);
 		resolveAllIntersections();
 
-		// 5. Assign Create-style non-adjacent block colors.
-		resolveColors();
+		// 5. Assign Create-style non-adjacent (plus non-overlapping nearby parallel) block colors.
+		resolveColors(data);
 
 		// 6. Precompute reachable exit branches for every CROSS_SIGNAL side and mark ATO moving-block zones.
 		for (final SignalBoundary boundary : validBoundaries) {
@@ -732,6 +812,16 @@ public final class EmtraSignalNetwork {
 		}
 	}
 
+	private static boolean anglesMatch(@Nullable Angle a, @Nullable Angle b) {
+		if (a == b) {
+			return true;
+		}
+		if (a == null || b == null) {
+			return false;
+		}
+		return Math.abs(Math.IEEEremainder(a.angleDegrees - b.angleDegrees, 360.0D)) <= ANGLE_MATCH_TOLERANCE_DEG;
+	}
+
 	private static double[] sampleRailDistances(Rail rail) {
 		final double len = rail.railMath.getLength();
 		final int steps = Math.max(2, (int) Math.ceil(len / 1.5D));
@@ -800,26 +890,133 @@ public final class EmtraSignalNetwork {
 		}
 	}
 
-	private void resolveColors() {
+	private void resolveColors(Data data) {
+		final Map<UUID, List<double[]>> groupBoxes = new HashMap<>();
+		for (final Rail rail : data.rails) {
+			if (rail == null || rail.getTransportMode().continuousMovement) {
+				continue;
+			}
+			final String hexId = rail.getHexId();
+			final double[] box = new double[]{
+					rail.railMath.minX, rail.railMath.minY, rail.railMath.minZ,
+					rail.railMath.maxX + 1.0D, rail.railMath.maxY + 1.0D, rail.railMath.maxZ + 1.0D
+			};
+			final List<SignalBoundary> list = railBoundaries.get(hexId);
+			if (list == null || list.isEmpty()) {
+				final UUID gid = railSingleGroup.get(hexId);
+				if (gid != null) {
+					groupBoxes.computeIfAbsent(gid, ignored -> new ArrayList<>()).add(box);
+				}
+			} else {
+				final Set<UUID> addedForRail = new HashSet<>();
+				for (final SignalBoundary boundary : list) {
+					final UUID gf = boundary.getGroup(true);
+					if (gf != null && addedForRail.add(gf)) {
+						groupBoxes.computeIfAbsent(gf, ignored -> new ArrayList<>()).add(box);
+					}
+					final UUID gb = boundary.getGroup(false);
+					if (gb != null && addedForRail.add(gb)) {
+						groupBoxes.computeIfAbsent(gb, ignored -> new ArrayList<>()).add(box);
+					}
+				}
+			}
+		}
+
 		final Set<SignalGroup> colored = new HashSet<>();
+		final List<ColorCluster> coloredClusters = new ArrayList<>();
+		final EdgeGroupColor[] palette = EdgeGroupColor.values();
 		for (final SignalGroup group : groups.values()) {
 			if (colored.contains(group)) {
 				continue;
 			}
-			int usedMask = 0;
-			for (final SignalGroup member : group.intersectingResolved) {
+			final Set<SignalGroup> cluster = group.intersectingResolved;
+			final List<double[]> clusterBoxes = new ArrayList<>();
+			for (final SignalGroup member : cluster) {
+				final List<double[]> boxes = groupBoxes.get(member.id);
+				if (boxes != null) {
+					clusterBoxes.addAll(boxes);
+				}
+			}
+
+			int hardUsedMask = 0;
+			final int[] softConflicts = new int[palette.length];
+			final Set<SignalGroup> oneHop = new HashSet<>();
+			for (final SignalGroup member : cluster) {
 				for (final UUID adjId : member.adjacent) {
 					final SignalGroup adj = groups.get(adjId);
-					if (adj != null && colored.contains(adj) && !group.intersectingResolved.contains(adj)) {
-						usedMask = adj.color.strikeFrom(usedMask);
+					if (adj != null && !cluster.contains(adj)) {
+						oneHop.add(adj);
+						if (colored.contains(adj)) {
+							hardUsedMask = adj.color.strikeFrom(hardUsedMask);
+						}
 					}
 				}
 			}
-			final EdgeGroupColor chosen = EdgeGroupColor.findNextAvailable(usedMask);
-			for (final SignalGroup member : group.intersectingResolved) {
+			// Also discourage matching 2-hop neighbors (e.g. parallel tracks across a shared crossing).
+			for (final SignalGroup hop1 : oneHop) {
+				for (final UUID hop2Id : hop1.adjacent) {
+					final SignalGroup hop2 = groups.get(hop2Id);
+					if (hop2 != null && colored.contains(hop2) && !cluster.contains(hop2) && !oneHop.contains(hop2)) {
+						softConflicts[hop2.color.ordinal()] += 2;
+					}
+				}
+			}
+			// Discourage giving unconnected nearby parallel tracks the exact same color.
+			if (!clusterBoxes.isEmpty()) {
+				for (final ColorCluster other : coloredClusters) {
+					if (other.color != EdgeGroupColor.WHITE && anyBoxNear(clusterBoxes, other.boxes)) {
+						softConflicts[other.color.ordinal()] += 1;
+					}
+				}
+			}
+
+			EdgeGroupColor chosen = EdgeGroupColor.WHITE;
+			int bestScore = Integer.MAX_VALUE;
+			for (final EdgeGroupColor color : palette) {
+				if (color == EdgeGroupColor.WHITE) {
+					continue;
+				}
+				if ((hardUsedMask & color.mask) != 0) {
+					continue;
+				}
+				final int score = softConflicts[color.ordinal()];
+				if (score == 0) {
+					chosen = color;
+					break;
+				}
+				if (score < bestScore) {
+					bestScore = score;
+					chosen = color;
+				}
+			}
+			for (final SignalGroup member : cluster) {
 				member.color = chosen;
 				colored.add(member);
 			}
+			coloredClusters.add(new ColorCluster(chosen, clusterBoxes));
+		}
+	}
+
+	private static boolean anyBoxNear(List<double[]> aList, List<double[]> bList) {
+		for (final double[] a : aList) {
+			for (final double[] b : bList) {
+				if (a[0] <= b[3] + NEARBY_COLOR_XZ_DIST && a[3] + NEARBY_COLOR_XZ_DIST >= b[0]
+						&& a[2] <= b[5] + NEARBY_COLOR_XZ_DIST && a[5] + NEARBY_COLOR_XZ_DIST >= b[2]
+						&& a[1] <= b[4] + NEARBY_COLOR_Y_DIST && a[4] + NEARBY_COLOR_Y_DIST >= b[1]) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static final class ColorCluster {
+		final EdgeGroupColor color;
+		final List<double[]> boxes;
+
+		ColorCluster(EdgeGroupColor color, List<double[]> boxes) {
+			this.color = color;
+			this.boxes = boxes;
 		}
 	}
 
@@ -903,7 +1100,7 @@ public final class EmtraSignalNetwork {
 					if (nextRail == current.fromRail || nextRail.getTransportMode().continuousMovement) {
 						continue;
 					}
-					if (nextRail.getStartAngle(current.node) != current.expectedAngle) {
+					if (!anglesMatch(nextRail.getStartAngle(current.node), current.expectedAngle)) {
 						continue;
 					}
 					// Respect one-way rail direction (same rule as MTR SidingPathFinder).
@@ -1015,19 +1212,26 @@ public final class EmtraSignalNetwork {
 				activeVehiclesThisTick.add(vehicleId);
 				final Set<UUID> occupied = markVehicleOccupiedGroups(vehicle, sigVehicle.emtra$sigGetRailProgress());
 
-				// Once a vehicle enters a reserved group, the reservation converts to physical occupancy.
-				final Map<UUID, UUID> chain = vehicleChainReservations.get(vehicleId);
-				if (chain != null) {
-					chain.keySet().removeAll(occupied);
-					if (chain.isEmpty()) {
-						vehicleChainReservations.remove(vehicleId);
+				// A vehicle stopped with doors open is dwelling (scout() does not run during dwell);
+				// never carry stale forward chain/braking reservations across a platform dwell.
+				if (sigVehicle.emtra$sigGetSpeed() <= 0.0D && vehicle.vehicleExtraData.getDoorMultiplier() > 0) {
+					vehicleChainReservations.remove(vehicleId);
+					vehicleBrakingReservations.remove(vehicleId);
+				} else {
+					// Once a vehicle enters a reserved group, the reservation converts to physical occupancy.
+					final Map<UUID, UUID> chain = vehicleChainReservations.get(vehicleId);
+					if (chain != null) {
+						chain.keySet().removeAll(occupied);
+						if (chain.isEmpty()) {
+							vehicleChainReservations.remove(vehicleId);
+						}
 					}
-				}
-				final Map<UUID, UUID> braking = vehicleBrakingReservations.get(vehicleId);
-				if (braking != null) {
-					braking.keySet().removeAll(occupied);
-					if (braking.isEmpty()) {
-						vehicleBrakingReservations.remove(vehicleId);
+					final Map<UUID, UUID> braking = vehicleBrakingReservations.get(vehicleId);
+					if (braking != null) {
+						braking.keySet().removeAll(occupied);
+						if (braking.isEmpty()) {
+							vehicleBrakingReservations.remove(vehicleId);
+						}
 					}
 				}
 			}
@@ -1248,6 +1452,24 @@ public final class EmtraSignalNetwork {
 			group.occupyingVehicles.add(vehicleId);
 			occupied.add(groupId);
 		}
+	}
+
+	/**
+	 * Decides whether {@link #scout} should reserve forward signal blocks for a vehicle.
+	 * Moving vehicles and stopped vehicles with {@code doorCooldown == 0} always reserve when {@code reserveRail} is true.
+	 * At a platform, dwelling vehicles with open doors ({@code doorMultiplier > 0}) or a driver door-override
+	 * ({@code doorCooldown == 4200}) never reserve, while vehicles whose doors are actively closing to depart
+	 * ({@code doorMultiplier <= 0 && doorCooldown < 4200}) immediately lock their clear exit path so no oncoming
+	 * train can steal the junction during the 4.2s door-close countdown and trap them behind closed doors.
+	 */
+	public static boolean shouldReserveOnScout(boolean reserveRail, boolean isDeparting, long doorCooldown, int doorMultiplier) {
+		if (!reserveRail) {
+			return false;
+		}
+		if (!isDeparting || doorCooldown <= 0L) {
+			return true;
+		}
+		return doorMultiplier <= 0 && doorCooldown < 4200L;
 	}
 
 	/**

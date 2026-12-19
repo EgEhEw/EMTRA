@@ -9,7 +9,7 @@ import org.mtr.mapping.holder.ClientWorld;
 import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.Vector3d;
 import org.mtr.mapping.mapper.MinecraftClientHelper;
-import org.mtr.mapping.mapper.OptimizedRenderer;
+import org.mtr.mapping.render.shader.ModShaderHandler;
 import org.mtr.mod.Init;
 import org.mtr.mod.client.MinecraftClientData;
 import org.mtr.mod.render.WorkerThread;
@@ -44,9 +44,10 @@ public final class FastOcclusion {
 	private static final long IDLE_PARK_NANOS = 20_000_000L; // 20 ms when camera & world are idle
 	private static final long MIN_ACTIVE_PASS_INTERVAL_NANOS = 16_000_000L; // ~60 Hz cap while moving continuously
 	private static final long SNAPSHOT_REFRESH_INTERVAL_NANOS = 250_000_000L; // 4 Hz snapshot refresh if count unchanged
-	private static final long SYNC_UNCULL_BUDGET_NANOS = 250_000L; // 0.25 ms hard cap on render thread
-	private static final int MAX_SYNC_CHECKS_PER_FRAME = 24;
-	private static final double CAMERA_MOVE_EPSILON_SQ = 0.0025D; // 0.05 blocks
+	private static final long SYNC_UNCULL_BUDGET_NANOS = 200_000L; // 0.20 ms hard cap on render thread
+	private static final int MAX_SYNC_CHECKS_PER_FRAME = 16;
+	private static final double CAMERA_MOVE_EPSILON_SQ = 0.0009D; // 0.03 blocks for crisp pillar-peek response
+	private static final float CAMERA_TURN_EPSILON_DEG = 3.0F;
 	private static final double BIG_JUMP_EPSILON_SQ = 4.0D; // 2.0 blocks triggers immediate unpaced wakeup
 	private static final double SYNC_PRIORITY_DIST = 72.0D;
 
@@ -102,8 +103,16 @@ public final class FastOcclusion {
 	private static FastOcclusionCullingInstance workerInstance;
 
 	// ---- Render-thread-only state for Frame-0 sync un-cull & snapshot reuse ----
-	private static ClientWorld lastClientWorld;
+	/** Underlying Minecraft ClientLevel identity (ClientWorld holder is newly allocated every getWorldMapped() call). */
+	private static Object lastClientWorldData;
 	private static double lastCamX = Double.NaN, lastCamY = Double.NaN, lastCamZ = Double.NaN;
+	private static volatile double lastAirCamX = Double.NaN, lastAirCamY = Double.NaN, lastAirCamZ = Double.NaN;
+	private static volatile double lastFwdX, lastFwdY, lastFwdZ;
+	private static volatile boolean cameraBuried;
+	private static double lastEffCamX = Double.NaN, lastEffCamY = Double.NaN, lastEffCamZ = Double.NaN;
+	private static final double[] SYNC_AIR_ORIGIN = new double[3];
+	private static final double[] WORKER_AIR_ORIGIN = new double[3];
+	private static float lastCamYaw = Float.NaN, lastCamPitch = Float.NaN;
 	private static int lastCamBlockX = Integer.MIN_VALUE, lastCamBlockY = Integer.MIN_VALUE, lastCamBlockZ = Integer.MIN_VALUE;
 	private static long lastLightEpoch = Long.MIN_VALUE;
 	private static int lastRailCount = -1;
@@ -257,9 +266,19 @@ public final class FastOcclusion {
 			return;
 		}
 
-		final FastOcclusionCullingInstance instance = ensureWorkerInstance();
-		instance.preparePass(world);
+		if (cameraBuried) {
+			lastWorkerRunNanos = System.nanoTime();
+			return;
+		}
 
+		final FastOcclusionCullingInstance instance = ensureWorkerInstance();
+		instance.preparePass(world, lastFwdX, lastFwdY, lastFwdZ, lastAirCamX, lastAirCamY, lastAirCamZ);
+
+		// Run vehicles first (< 0.5 ms) before the 1,000+ rail pass so trains reveal without waiting behind rails.
+		if (vehicle != null) {
+			runConsumerSafe(vehicle, instance);
+			instance.resetCache();
+		}
 		if (fastRail != null) {
 			runAsyncRailPass(fastRail, instance);
 		}
@@ -270,10 +289,6 @@ public final class FastOcclusion {
 		if (misc != null) {
 			instance.resetCache();
 			runConsumerSafe(misc, instance);
-		}
-		if (vehicle != null) {
-			instance.resetCache();
-			runConsumerSafe(vehicle, instance);
 		}
 		if (lift != null) {
 			instance.resetCache();
@@ -310,7 +325,11 @@ public final class FastOcclusion {
 		final int reach = instance.getReach();
 		final SparseOcclusionCache opacityCache = instance.getOpacityCache();
 		final FastCullingDataProvider provider = instance.getDataProvider();
-		final double cx = task.camX, cy = task.camY, cz = task.camZ;
+		if (!FastOcclusionMath.resolveAirOrigin(task.camX, task.camY, task.camZ, lastFwdX, lastFwdY, lastFwdZ, lastAirCamX, lastAirCamY, lastAirCamZ, provider, WORKER_AIR_ORIGIN)) {
+			// Buried > 3 blocks deep in solid terrain: freeze existing rail visibility instead of un-culling all rails.
+			return;
+		}
+		final double cx = WORKER_AIR_ORIGIN[0], cy = WORKER_AIR_ORIGIN[1], cz = WORKER_AIR_ORIGIN[2];
 
 		for (int i = 0; i < count; i++) {
 			final MinecraftClientData.RailWrapper wrapper = wrappers[i];
@@ -321,7 +340,8 @@ public final class FastOcclusion {
 			if (rail == null) {
 				continue;
 			}
-			results[i] = FastOcclusionMath.isRailVisible(getOrComputeRailSamples(wrapper, rail), cx, cy, cz, reach, opacityCache, provider);
+			final RailSamples samples = getOrComputeRailSamples(wrapper, rail);
+			results[i] = FastOcclusionMath.isRailVisible(samples, cx, cy, cz, reach, opacityCache, provider, true);
 		}
 
 		PENDING_RAIL_RESULT.set(new RailPassResult(wrappers, results, task.epoch));
@@ -343,18 +363,36 @@ public final class FastOcclusion {
 	}
 
 	private static void applyAsyncRailResults(MinecraftClientData.RailWrapper[] wrappers, boolean[] results, long taskEpoch) {
+		final long now = System.nanoTime();
 		for (int i = 0, n = wrappers.length; i < n; i++) {
 			final MinecraftClientData.RailWrapper wrapper = wrappers[i];
 			if (wrapper == null) {
 				continue;
 			}
 			final boolean visible = results[i];
-			if (!visible && (Object) wrapper instanceof IRailOcclusionCache) {
-				if (((IRailOcclusionCache) (Object) wrapper).emtra$getUncullEpoch() > taskEpoch) {
-					continue;
+			if ((Object) wrapper instanceof IRailOcclusionCache holder) {
+				if (visible) {
+					holder.emtra$setLastVisibleNanos(now);
+					wrapper.shouldRender = true;
+				} else {
+					if (holder.emtra$getUncullEpoch() > taskEpoch) {
+						continue;
+					}
+					final boolean keepVisible = FastOcclusionMath.shouldRenderAfterHysteresis(
+							wrapper.shouldRender,
+							false,
+							holder.emtra$getLastVisibleNanos(),
+							now,
+							FastOcclusionMath.DEFAULT_CULL_HYSTERESIS_NANOS
+					);
+					wrapper.shouldRender = keepVisible;
+					if (!keepVisible) {
+						holder.emtra$setLastVisibleNanos(0L);
+					}
 				}
+			} else {
+				wrapper.shouldRender = visible;
 			}
-			wrapper.shouldRender = visible;
 		}
 		long prev;
 		do {
@@ -370,13 +408,13 @@ public final class FastOcclusion {
 	// =========================================================================
 
 	public static void beforeRenderRails() {
-		if (OptimizedRenderer.renderingShadows()) {
+		if (ModShaderHandler.renderingShadows()) {
 			return;
 		}
 		final MinecraftClient client = MinecraftClient.getInstance();
 		final ClientWorld world = client.getWorldMapped();
 		if (world == null) {
-			if (lastClientWorld != null) {
+			if (lastClientWorldData != null) {
 				resetRenderState();
 			}
 			return;
@@ -384,26 +422,70 @@ public final class FastOcclusion {
 
 		final Collection<MinecraftClientData.RailWrapper> wrappers = MinecraftClientData.getInstance().railWrapperList.values();
 		final int railCount = wrappers.size();
+		final Object worldData = world.data;
 		boolean worldChanged = false;
-		if (world != lastClientWorld) {
+		if (worldData != lastClientWorldData) {
 			resetRenderState();
-			lastClientWorld = world;
+			lastClientWorldData = worldData;
 			worldChanged = true;
 			URGENT_WAKE.set(true);
 		}
 
 		final Camera camera = client.getGameRendererMapped().getCamera();
 		final Vector3d camPos = camera.getPos();
-		final double cx = camPos.getXMapped();
-		final double cy = camPos.getYMapped();
-		final double cz = camPos.getZMapped();
-		final int camBlockX = floor(cx);
-		final int camBlockY = floor(cy);
-		final int camBlockZ = floor(cz);
+		final double rawX = camPos.getXMapped();
+		final double rawY = camPos.getYMapped();
+		final double rawZ = camPos.getZMapped();
+
+		final float yawDeg = camera.getYaw();
+		final float pitchDeg = camera.getPitch();
+		final float yawRad = (float) Math.toRadians(yawDeg);
+		final float pitchRad = (float) Math.toRadians(pitchDeg);
+		final double fwdX = -Math.sin(yawRad) * Math.cos(pitchRad);
+		final double fwdY = -Math.sin(pitchRad);
+		final double fwdZ = Math.cos(yawRad) * Math.cos(pitchRad);
+		lastFwdX = fwdX;
+		lastFwdY = fwdY;
+		lastFwdZ = fwdZ;
 
 		final long lightEpoch = LightEvents.current();
 		final boolean lightChanged = lightEpoch != lastLightEpoch;
 		final boolean railCountChanged = railCount != lastRailCount;
+		final int reach = Math.max(1, Math.min(MinecraftClientHelper.getRenderDistance(), MAX_OCCLUSION_CHUNK_DISTANCE)) * 16;
+		if (syncOpacityCache == null || syncReach != reach) {
+			syncReach = reach;
+			syncOpacityCache = new SparseOcclusionCache(reach);
+			SYNC_DATA_PROVIDER.beginPass(world);
+		} else if (worldChanged || lightChanged) {
+			syncOpacityCache.resetCache();
+			SYNC_DATA_PROVIDER.beginPass(world);
+		}
+
+		// Resolve an air raycast origin before diffing camera movement:
+		// brushing through a 1x1 pillar reuses lastAirCam (zero movement, zero un-cull bomb, zero FPS hit),
+		// noclipping through a stone ceiling snaps to the tunnel air directly in view, and deep burial freezes state.
+		if (!FastOcclusionMath.resolveAirOrigin(rawX, rawY, rawZ, fwdX, fwdY, fwdZ, lastAirCamX, lastAirCamY, lastAirCamZ, SYNC_DATA_PROVIDER, SYNC_AIR_ORIGIN)) {
+			cameraBuried = true;
+			lastLightEpoch = lightEpoch;
+			lastRailCount = railCount;
+			return;
+		}
+		cameraBuried = false;
+		final double cx = SYNC_AIR_ORIGIN[0];
+		final double cy = SYNC_AIR_ORIGIN[1];
+		final double cz = SYNC_AIR_ORIGIN[2];
+		if (cx == rawX && cy == rawY && cz == rawZ) {
+			lastAirCamX = rawX;
+			lastAirCamY = rawY;
+			lastAirCamZ = rawZ;
+		}
+		lastEffCamX = cx;
+		lastEffCamY = cy;
+		lastEffCamZ = cz;
+
+		final int camBlockX = floor(cx);
+		final int camBlockY = floor(cy);
+		final int camBlockZ = floor(cz);
 		final boolean camBlockChanged = camBlockX != lastCamBlockX || camBlockY != lastCamBlockY || camBlockZ != lastCamBlockZ;
 		boolean changed = worldChanged || lightChanged || railCountChanged;
 		if (Double.isNaN(lastCamX)) {
@@ -418,6 +500,9 @@ public final class FastOcclusion {
 				if (distSq >= BIG_JUMP_EPSILON_SQ) {
 					URGENT_WAKE.set(true);
 				}
+			} else if (Math.abs(Math.IEEEremainder(yawDeg - lastCamYaw, 360.0D)) >= CAMERA_TURN_EPSILON_DEG
+					|| Math.abs(pitchDeg - lastCamPitch) >= CAMERA_TURN_EPSILON_DEG) {
+				changed = true;
 			}
 		}
 		if (railCountChanged) {
@@ -427,6 +512,8 @@ public final class FastOcclusion {
 			lastCamX = cx;
 			lastCamY = cy;
 			lastCamZ = cz;
+			lastCamYaw = yawDeg;
+			lastCamPitch = pitchDeg;
 			lastLightEpoch = lightEpoch;
 			lastRailCount = railCount;
 			DIRTY_EPOCH.incrementAndGet();
@@ -437,13 +524,7 @@ public final class FastOcclusion {
 			return;
 		}
 
-		final int reach = Math.max(1, Math.min(MinecraftClientHelper.getRenderDistance(), MAX_OCCLUSION_CHUNK_DISTANCE)) * 16;
-		final boolean needCacheReset = syncOpacityCache == null || syncReach != reach || worldChanged || lightChanged || camBlockChanged;
-		if (syncOpacityCache == null || syncReach != reach) {
-			syncReach = reach;
-			syncOpacityCache = new SparseOcclusionCache(reach);
-			SYNC_DATA_PROVIDER.beginPass(world);
-		} else if (needCacheReset) {
+		if (camBlockChanged && !worldChanged && !lightChanged) {
 			syncOpacityCache.resetCache();
 			SYNC_DATA_PROVIDER.beginPass(world);
 		}
@@ -451,15 +532,10 @@ public final class FastOcclusion {
 		lastCamBlockY = camBlockY;
 		lastCamBlockZ = camBlockZ;
 
-		final float yawRad = (float) Math.toRadians(camera.getYaw());
-		final float pitchRad = (float) Math.toRadians(camera.getPitch());
-		final double fwdX = -Math.sin(yawRad) * Math.cos(pitchRad);
-		final double fwdY = -Math.sin(pitchRad);
-		final double fwdZ = Math.cos(yawRad) * Math.cos(pitchRad);
-
+		final long nowNanos = System.nanoTime();
 		final double syncDistSq = Math.min(reach + 16.0D, SYNC_PRIORITY_DIST);
 		final double maxSyncDistSq = syncDistSq * syncDistSq;
-		final long deadline = System.nanoTime() + SYNC_UNCULL_BUDGET_NANOS;
+		final long deadline = nowNanos + SYNC_UNCULL_BUDGET_NANOS;
 		int checked = 0;
 
 		for (final MinecraftClientData.RailWrapper wrapper : wrappers) {
@@ -482,10 +558,12 @@ public final class FastOcclusion {
 				return;
 			}
 			checked++;
-			if (FastOcclusionMath.isRailVisible(samples, cx, cy, cz, reach, syncOpacityCache, SYNC_DATA_PROVIDER)) {
+			// Keep render-thread Frame-0 sync un-cull strictly zero-allocation (allowFineFallback = false).
+			if (FastOcclusionMath.isRailVisible(samples, cx, cy, cz, reach, syncOpacityCache, SYNC_DATA_PROVIDER, false)) {
 				wrapper.shouldRender = true;
-				if ((Object) wrapper instanceof IRailOcclusionCache) {
-					((IRailOcclusionCache) (Object) wrapper).emtra$setUncullEpoch(dirtyEpoch);
+				if ((Object) wrapper instanceof IRailOcclusionCache holder) {
+					holder.emtra$setUncullEpoch(dirtyEpoch);
+					holder.emtra$setLastVisibleNanos(nowNanos);
 				}
 			}
 		}
@@ -493,6 +571,9 @@ public final class FastOcclusion {
 
 	public static void scheduleFastRailPass(WorkerThread worker) {
 		workerThreadRef = worker;
+		if (cameraBuried) {
+			return;
+		}
 		final MinecraftClient client = MinecraftClient.getInstance();
 		final ClientWorld world = client.getWorldMapped();
 		if (world == null) {
@@ -516,9 +597,19 @@ public final class FastOcclusion {
 			lastSnapshotCount = railCount;
 			lastSnapshotNanos = now;
 		}
-		final Vector3d camPos = client.getGameRendererMapped().getCamera().getPos();
+		final double camX, camY, camZ;
+		if (!Double.isNaN(lastEffCamX)) {
+			camX = lastEffCamX;
+			camY = lastEffCamY;
+			camZ = lastEffCamZ;
+		} else {
+			final Vector3d camPos = client.getGameRendererMapped().getCamera().getPos();
+			camX = camPos.getXMapped();
+			camY = camPos.getYMapped();
+			camZ = camPos.getZMapped();
+		}
 		lastScheduledEpoch = epoch;
-		LATEST_RAIL_FAST.set(new RailPassTask(snapshot, camPos.getXMapped(), camPos.getYMapped(), camPos.getZMapped(), epoch, client));
+		LATEST_RAIL_FAST.set(new RailPassTask(snapshot, camX, camY, camZ, epoch, client));
 		wakeWorkerIfNeeded(worker);
 	}
 
@@ -537,8 +628,12 @@ public final class FastOcclusion {
 	}
 
 	private static void resetRenderState() {
-		lastClientWorld = null;
+		lastClientWorldData = null;
 		lastCamX = lastCamY = lastCamZ = Double.NaN;
+		lastAirCamX = lastAirCamY = lastAirCamZ = Double.NaN;
+		lastEffCamX = lastEffCamY = lastEffCamZ = Double.NaN;
+		cameraBuried = false;
+		lastCamYaw = lastCamPitch = Float.NaN;
 		lastCamBlockX = lastCamBlockY = lastCamBlockZ = Integer.MIN_VALUE;
 		lastLightEpoch = Long.MIN_VALUE;
 		lastRailCount = -1;

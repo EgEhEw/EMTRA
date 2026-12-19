@@ -48,6 +48,10 @@ public final class EmtraSignals {
 	private EmtraSignals() {
 	}
 
+	public static boolean hasActiveSimulators() {
+		return !SIMULATORS_BY_DIMENSION.isEmpty();
+	}
+
 	public static void setModeChangeListener(@Nullable Runnable listener) {
 		modeChangeListener = listener;
 	}
@@ -305,6 +309,21 @@ public final class EmtraSignals {
 			return false;
 		}
 		return network.isPathRangeBlocked(path, startIdx, endIdx, vehicleId);
+	}
+
+	/**
+	 * Create-style signal cost for candidate alternate-platform branch {@code path[startIdx..endIdx]}
+	 * ({@code 0} = clear/green, {@code 500} = yellow, {@code 2000} = occupied/reserved/red/forced-red).
+	 */
+	public static int evaluateBranchSignalPenalty(Data data, List<PathData> path, int startIdx, int endIdx, long vehicleId) {
+		if (!SignalConfig.isCreateSignalsEnabled()) {
+			return EmtraSignalNetwork.BRANCH_PENALTY_CLEAR;
+		}
+		final EmtraSignalNetwork network = NETWORKS_BY_DATA.get(data);
+		if (network == null || !network.hasAnySignals()) {
+			return EmtraSignalNetwork.BRANCH_PENALTY_CLEAR;
+		}
+		return network.evaluateBranchSignalPenalty(path, startIdx, endIdx, vehicleId);
 	}
 
 	public static void onModeChanged(boolean enabled) {

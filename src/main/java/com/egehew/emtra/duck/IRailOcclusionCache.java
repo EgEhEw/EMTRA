@@ -12,4 +12,8 @@ public interface IRailOcclusionCache {
 	long emtra$getUncullEpoch();
 
 	void emtra$setUncullEpoch(long epoch);
+
+	long emtra$getLastVisibleNanos();
+
+	void emtra$setLastVisibleNanos(long nanos);
 }
