@@ -11,6 +11,7 @@ import com.egehew.emtra.render.FastOcclusionMath;
 import com.egehew.emtra.render.PidsTextPatch;
 import com.egehew.emtra.render.SparseOcclusionCache;
 import com.egehew.emtra.render.VehicleSeatMath;
+import com.egehew.emtra.render.VehicleStopSmoothing;
 import com.egehew.emtra.signal.EmtraPauseState;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
@@ -61,6 +62,7 @@ public final class RegressionChecks {
         testDivertedVehiclePersistence();
         testFastOcclusion();
         testSeatFloorSafeguard();
+        testVehicleStopSmoothing();
         if (args.length > 0) testMagicBytecode(Path.of(args[0]));
         System.out.println("PASS: " + checks + " regression checks");
     }
@@ -602,6 +604,21 @@ public final class RegressionChecks {
                 "isPathRangeBlocked ignores self occupancy");
         check(!net7.isPathRangeBlocked(trainOnB.vehicleExtraData.immutablePath, 2, 2, approachingB.getId()),
                 "isPathRangeBlocked reports free alternate platform block as clear");
+
+        // 8b. Multi-boundary switch/throat rail checks ALL sub-segments (not just midpoint len * 0.5).
+        EmtraSignalNetwork net8b = new EmtraSignalNetwork(null);
+        net8b.upsertSignalBox(8001L, n20, n40a, 5.0, true, SignalType.CROSS_SIGNAL, false);
+        net8b.upsertSignalBox(8002L, n20, n40a, 14.0, true, SignalType.ENTRY_SIGNAL, false);
+        double progressFirstSubSeg = rApp.railMath.getLength() + 3.0; // inside [0..5], well before midpoint 10m
+        net8b.beginTickExplicit(d2, List.of(trainOnA), v -> progressFirstSubSeg);
+        check(net8b.isPathRangeBlocked(trainOnA.vehicleExtraData.immutablePath, 1, 2, approachingA.getId()),
+                "isPathRangeBlocked catches occupancy in first sub-segment before midpoint of multi-boundary switch rail");
+        double progressLastSubSeg = rApp.railMath.getLength() + 18.0; // inside [14..20], past midpoint 10m
+        net8b.beginTickExplicit(d2, List.of(trainOnA), v -> progressLastSubSeg);
+        check(net8b.isPathRangeBlocked(trainOnA.vehicleExtraData.immutablePath, 1, 2, approachingA.getId()),
+                "isPathRangeBlocked catches occupancy in last sub-segment past midpoint of multi-boundary switch rail");
+        check(!net8b.isPathRangeBlocked(trainOnA.vehicleExtraData.immutablePath, 1, 2, trainOnA.getId()),
+                "isPathRangeBlocked ignores self occupancy across multi-boundary switch rail");
 
         // 9. ATO Transition Signal (3rd mode: ENTRY -> CROSS -> ATO -> ENTRY):
         //    Corridor: p0 --rA--> p1 [CROSS 501] --rB--> p2 [ATO 502] --rC--> p3 [opp-dir ENTRY 503 <-] --rD--> p4 [ENTRY 504 ->] --rE--> p5
@@ -1168,6 +1185,38 @@ public final class RegressionChecks {
         // Empty floor array fallback returns raw seatMaxY safely
         check(Math.abs(VehicleSeatMath.resolveSeatTopY(0.0, 1.0, 0.0, new double[0]) - 1.0) < 1e-6,
                 "Empty floor array leaves seatMaxY unchanged");
+    }
+
+    private static void testVehicleStopSmoothing() {
+        check(VehicleStopSmoothing.computeSmoothStep(16L, 0.0, 0.25, 0.15) == 0.0,
+                "Stop smoothing stays frozen while doors are open");
+        check(VehicleStopSmoothing.computeSmoothStep(0L, 0.0, 0.0, 0.15) == 0.0,
+                "Stop smoothing returns 0 for non-positive elapsed time");
+        check(Math.abs(VehicleStopSmoothing.computeSmoothStep(16L, 0.0, 0.0, 0.0015) - 0.0015) < 1e-9,
+                "Sub-2mm residual snaps cleanly without lingering");
+        check(Math.abs(VehicleStopSmoothing.computeSmoothStep(16L, 0.0, 0.0, 3.5) - 3.5) < 1e-9,
+                "Genuine warp (> 2m) snaps immediately");
+
+        // At speed == 0 with 0.20m drift, MTR snapped in 1 frame; VehicleStopSmoothing eases smoothly over frames.
+        double stopStep = VehicleStopSmoothing.computeSmoothStep(16L, 0.0, 0.0, 0.20);
+        check(stopStep > 0.005 && stopStep < 0.04,
+                "Stop smoothing avoids single-frame teleport at speed == 0 (step=" + stopStep + ")");
+        double rem = 0.20;
+        for (int frame = 0; frame < 40; frame++) {
+            double s = VehicleStopSmoothing.computeSmoothStep(16L, 0.0, 0.0, rem);
+            rem = Math.max(0.0, rem - s);
+        }
+        check(rem == 0.0, "Stop smoothing converges cleanly to zero residual within ~640ms (rem=" + rem + ")");
+
+        // Reverse adjustment while moving forward must not exceed 0.6 * speed * dt (never rolls backward).
+        double revStep = VehicleStopSmoothing.computeSmoothStep(16L, 0.0005, 0.0, -0.20);
+        check(revStep <= 16.0 * 0.0005 * VehicleStopSmoothing.MOVING_REVERSE_SPEED_RATIO + 1e-9,
+                "Reverse adjustment while braking never pulls train backward (revStep=" + revStep + ")");
+
+        // Cruise speed retains MTR's speed / 10.0 catch-up rate.
+        double cruiseStep = VehicleStopSmoothing.computeSmoothStep(16L, 0.025, 0.0, 0.15);
+        check(Math.abs(cruiseStep - 16.0 * (0.025 / 10.0)) < 1e-9,
+                "Cruise speed preserves MTR speed/10 smoothing rate");
     }
 
     private static void check(boolean ok, String description) {

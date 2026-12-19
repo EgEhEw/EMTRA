@@ -199,16 +199,64 @@ public final class EmtraSignalNetwork {
 					return true;
 				}
 			} else {
-				// Platform rails often have a signal box right at the entrance; check the main middle span of the rail.
+				// Check every non-degenerate sub-segment on switch/approach rails (i < hiIdx).
+				// On the final rail (i == hiIdx), stop at a facing exit signal in the exit half so a train
+				// already past the platform's exit signal does not falsely block entering the empty platform.
 				final double len = pd.getRailLength();
-				final UUID midGroupId = getGroupAt(hexId, len * 0.5D);
-				final SignalGroup midGroup = midGroupId == null ? null : groups.get(midGroupId);
-				if (midGroup != null && !midGroup.atoZone && midGroup.isOccupiedUnlessVehicle(vehicleId)) {
-					return true;
+				final boolean trimAtExitSignal = (i == hiIdx);
+				if (!pd.reversePositions) {
+					final SignalBoundary first = list.get(0);
+					if (first.position > EPS && isGroupBlockedUnless(first.getGroup(false), vehicleId)) {
+						return true;
+					}
+					boolean stopped = trimAtExitSignal && first.hasBoxes(true) && first.position >= len * 0.5D;
+					for (int b = 0; !stopped && b < list.size() - 1; b++) {
+						final SignalBoundary curr = list.get(b);
+						final SignalBoundary next = list.get(b + 1);
+						if (next.position - curr.position > EPS && isGroupBlockedUnless(curr.getGroup(true), vehicleId)) {
+							return true;
+						}
+						if (trimAtExitSignal && next.hasBoxes(true) && next.position >= len * 0.5D) {
+							stopped = true;
+						}
+					}
+					if (!stopped) {
+						final SignalBoundary last = list.get(list.size() - 1);
+						if (len - last.position > EPS && isGroupBlockedUnless(last.getGroup(true), vehicleId)) {
+							return true;
+						}
+					}
+				} else {
+					final SignalBoundary last = list.get(list.size() - 1);
+					if (len - last.position > EPS && isGroupBlockedUnless(last.getGroup(true), vehicleId)) {
+						return true;
+					}
+					boolean stopped = trimAtExitSignal && last.hasBoxes(false) && last.position <= len * 0.5D;
+					for (int b = list.size() - 1; !stopped && b > 0; b--) {
+						final SignalBoundary curr = list.get(b);
+						final SignalBoundary prev = list.get(b - 1);
+						if (curr.position - prev.position > EPS && isGroupBlockedUnless(prev.getGroup(true), vehicleId)) {
+							return true;
+						}
+						if (trimAtExitSignal && prev.hasBoxes(false) && prev.position <= len * 0.5D) {
+							stopped = true;
+						}
+					}
+					if (!stopped) {
+						final SignalBoundary first = list.get(0);
+						if (first.position > EPS && isGroupBlockedUnless(first.getGroup(false), vehicleId)) {
+							return true;
+						}
+					}
 				}
 			}
 		}
 		return false;
+	}
+
+	private boolean isGroupBlockedUnless(@Nullable UUID groupId, long vehicleId) {
+		final SignalGroup g = groupId == null ? null : groups.get(groupId);
+		return g != null && !g.atoZone && g.isOccupiedUnlessVehicle(vehicleId);
 	}
 
 	/**

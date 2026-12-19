@@ -33,7 +33,7 @@ sources = [p for package in ['compat', 'data', 'duck', 'mixin', 'signal'] for p 
            if p.name not in excluded_mixins]
 sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java',
             source_root / 'render/SparseOcclusionCache.java', source_root / 'render/FastOcclusionMath.java',
-            source_root / 'render/VehicleSeatMath.java']
+            source_root / 'render/VehicleSeatMath.java', source_root / 'render/VehicleStopSmoothing.java']
 with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
     classpath = ':'.join(map(str, jars))
     subprocess.run(['javac', '-proc:none', '--release', '17', '-cp', classpath, '-d', directory,

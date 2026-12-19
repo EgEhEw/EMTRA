@@ -510,9 +510,18 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 
 			final double divergenceDistance = vehicleExtraData.immutablePath.get(divCurrentIndex).getStartDistance();
 			final double distanceToDivergence = divergenceDistance - railProgress;
+			final double deceleration = vehicleExtraData.getDeceleration();
+			final double safeStoppingDistance = (speed > 0.0D && deceleration > 0.0D)
+					? (0.5D * speed * speed / deceleration)
+					: 0.0D;
 
 			// Never divert once the vehicle's front has reached or passed the switch divergence point.
 			if (railProgress >= divergenceDistance - 0.1D) {
+				continue;
+			}
+			// Never divert a moving train past its safe braking point before the switch:
+			// clearing reservations mid-throat would let an opposing train enter the switch simultaneously.
+			if (speed > 0.0D && distanceToDivergence < safeStoppingDistance + 2.0D) {
 				continue;
 			}
 
@@ -625,8 +634,9 @@ public abstract class VehicleMixin extends VehicleSchema implements IVehicle {
 				continue;
 			}
 
-			// Also reject alternate platforms whose Create signal block is occupied or reserved by another vehicle.
-			if (EmtraSignals.isPathRangeBlocked(data, altPath.alternatePath, altPlatformStartIndex, altPlatformEndIndex, id)) {
+			// Also reject alternate branches whose switch/throat OR platform Create signal block (including intersecting crossings)
+			// is occupied or reserved by another vehicle.
+			if (EmtraSignals.isPathRangeBlocked(data, altPath.alternatePath, divAltIndex, altPlatformEndIndex, id)) {
 				continue;
 			}
 

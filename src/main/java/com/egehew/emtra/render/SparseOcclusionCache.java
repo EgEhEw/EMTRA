@@ -20,7 +20,7 @@ public final class SparseOcclusionCache implements OcclusionCache {
 	private static final int PAGE_SHIFT = 4;
 	private static final int PAGE_MASK = 15;
 	private static final int PAGE_BYTES = 1024; // 16 * 16 * 16 * 2 bits / 8
-	private static final int MAX_RETAINED_PAGES = 4096; // 4 MB upper cap across very long sessions
+	private static final int MAX_RETAINED_PAGES = 16384; // 16 MB upper cap avoids full-wipe GC churn at high speed
 
 	private final int reachX2;
 	private final int pagesPerAxis;

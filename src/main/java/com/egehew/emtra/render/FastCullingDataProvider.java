@@ -40,6 +40,8 @@ public final class FastCullingDataProvider implements DataProvider, FastOcclusio
 	private int curChunkZ = Integer.MIN_VALUE;
 	private WorldChunk curChunk;
 	private boolean curChunkEmpty = true;
+	private int curSecY = Integer.MIN_VALUE;
+	private boolean curSecEmpty = false;
 
 	public void beginPass(ClientWorld currentWorld) {
 		this.world = currentWorld;
@@ -59,6 +61,8 @@ public final class FastCullingDataProvider implements DataProvider, FastOcclusio
 		this.curChunkZ = Integer.MIN_VALUE;
 		this.curChunk = null;
 		this.curChunkEmpty = true;
+		this.curSecY = Integer.MIN_VALUE;
+		this.curSecEmpty = false;
 	}
 
 	@Override
@@ -79,6 +83,8 @@ public final class FastCullingDataProvider implements DataProvider, FastOcclusio
 			curChunkZ = chunkZ;
 			curChunk = slotChunk[idx];
 			curChunkEmpty = slotEmpty[idx];
+			curSecY = Integer.MIN_VALUE;
+			curSecEmpty = false;
 			return true;
 		}
 		WorldChunk chunk = null;
@@ -101,6 +107,8 @@ public final class FastCullingDataProvider implements DataProvider, FastOcclusio
 		curChunkZ = chunkZ;
 		curChunk = chunk;
 		curChunkEmpty = empty;
+		curSecY = Integer.MIN_VALUE;
+		curSecEmpty = false;
 		// Match MTR's original behavior: unloaded chunks are treated as transparent (never falsely occluding).
 		return true;
 	}
@@ -119,6 +127,19 @@ public final class FastCullingDataProvider implements DataProvider, FastOcclusio
 		}
 		final WorldChunk chunk = curChunk;
 		if (chunk == null || curChunkEmpty) {
+			return false;
+		}
+		final int secY = y >> 4;
+		if (secY != curSecY) {
+			curSecY = secY;
+			try {
+				final int baseY = secY << 4;
+				curSecEmpty = chunk.areSectionsEmptyBetween(baseY, baseY + 15);
+			} catch (Throwable ignored) {
+				curSecEmpty = false;
+			}
+		}
+		if (curSecEmpty) {
 			return false;
 		}
 		try {
@@ -147,6 +168,8 @@ public final class FastCullingDataProvider implements DataProvider, FastOcclusio
 		curChunkEmpty = true;
 		curChunkX = Integer.MIN_VALUE;
 		curChunkZ = Integer.MIN_VALUE;
+		curSecY = Integer.MIN_VALUE;
+		curSecEmpty = false;
 		Arrays.fill(slotChunk, null);
 		Arrays.fill(slotEpoch, 0);
 	}

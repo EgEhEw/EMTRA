@@ -8,4 +8,8 @@ public interface IRailOcclusionCache {
 	Object emtra$getOcclusionSamples();
 
 	void emtra$setOcclusionSamples(Object samples);
+
+	long emtra$getUncullEpoch();
+
+	void emtra$setUncullEpoch(long epoch);
 }

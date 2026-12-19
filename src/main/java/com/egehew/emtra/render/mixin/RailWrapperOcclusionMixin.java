@@ -11,6 +11,8 @@ public abstract class RailWrapperOcclusionMixin implements IRailOcclusionCache {
 
 	@Unique
 	private volatile Object emtra$occlusionSamples;
+	@Unique
+	private volatile long emtra$uncullEpoch;
 
 	@Override
 	public Object emtra$getOcclusionSamples() {
@@ -20,5 +22,15 @@ public abstract class RailWrapperOcclusionMixin implements IRailOcclusionCache {
 	@Override
 	public void emtra$setOcclusionSamples(Object samples) {
 		emtra$occlusionSamples = samples;
+	}
+
+	@Override
+	public long emtra$getUncullEpoch() {
+		return emtra$uncullEpoch;
+	}
+
+	@Override
+	public void emtra$setUncullEpoch(long epoch) {
+		emtra$uncullEpoch = epoch;
 	}
 }

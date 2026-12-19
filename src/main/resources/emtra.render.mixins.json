@@ -67,7 +67,9 @@
     "JcmVehicleSuspensionMixin",
     "JcmVehicleWrapperSwayMixin",
     "JcmClassShutterMixin",
-    "RenderLiftsModelCacheMixin"
+    "RenderLiftsModelCacheMixin",
+    "PersistentVehicleDataMixin",
+    "VehicleExtensionSmoothingMixin"
   ],
   "injectors": {
     "defaultRequire": 0
