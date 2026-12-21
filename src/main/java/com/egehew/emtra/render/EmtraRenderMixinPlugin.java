@@ -22,12 +22,18 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
 		final String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
 		switch (simple) {
+			case "MagicSignalRendererMixin":
+			case "JcmStopsMixin":
 			case "JcmUtilCanOpenDoorsMixin":
 			case "JcmBatchedTextRendererMixin":
 			case "JcmPidsRendererMixin":
 			case "JcmJsonPidsPresetMixin":
 			case "JcmTextInfoMixin":
 			case "JcmTextComponentMixin":
+			case "JcmClockComponentMixin":
+			case "JcmArrivalEtaMixin":
+			case "FangsuRailRollMixin":
+			case "FangsuRollFrameMixin":
 			case "JcmVanillaTextRendererMixin":
 				return EmtraRenderMixinPlugin.class.getClassLoader().getResource(targetClassName.replace('.', '/') + ".class") != null;
 			default:
@@ -50,8 +56,18 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 
 	@Override
 	public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+		if (mixinClassName.endsWith(".RenderVehicleHelperMixin")) {
+			if (DoorLoopPatch.apply(targetClass)) {
+				MetropolisDoorPatch.apply(targetClass);
+			} else {
+				System.err.println("[EMTRA] Unrecognized MTR door loop, leaving platform checks unchanged");
+			}
+		}
 		if (mixinClassName.endsWith(".VehicleSeatPoseMixin") && !VehicleSeatPosePatch.apply(targetClass)) {
 			System.err.println("[EMTRA] Could not apply the seated player animation to " + targetClassName);
+		}
+		if (mixinClassName.endsWith(".RemotePlayerRideMixin") && !RemotePlayerRidePatch.apply(targetClass)) {
+			System.err.println("[EMTRA] Could not apply remote vehicle rider animation fix to " + targetClassName);
 		}
 		if (mixinClassName.endsWith(".GraphicsHolderMixin")) {
 			try {
@@ -67,6 +83,9 @@ public final class EmtraRenderMixinPlugin implements IMixinConfigPlugin {
 			} catch (Throwable t) {
 				System.err.println("[EMTRA] Lift model cache patch failed, lifts render as before: " + t);
 			}
+		}
+		if (mixinClassName.endsWith(".JcmStopsMixin") && PassengerStopsPatch.apply(targetClass)) {
+			System.out.println("[EMTRA] FangSu passenger stop filter enabled for JCM");
 		}
 		if (mixinClassName.endsWith(".RenderVehiclesSoundMixin")) {
 			try {

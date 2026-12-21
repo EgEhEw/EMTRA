@@ -6,7 +6,8 @@ import com.egehew.emtra.signal.SignalState;
 import com.egehew.emtra.signal.mc.BlockSignalBox;
 import com.egehew.emtra.signal.mc.client.EmtraSignalClientCache;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
-import org.mtr.mapping.holder.BlockEntity;
+import com.egehew.emtra.signal.SignalHead;
+import com.egehew.emtra.render.SignalLampResolver;
 import org.mtr.mapping.holder.BlockPos;
 import org.mtr.mapping.holder.BlockState;
 import org.mtr.mapping.holder.Direction;
@@ -65,8 +66,8 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 			return;
 		}
 
-		final long frontBox = emtra$resolveLinkedBox(world, pos, entity, false);
-		final long backBox = entity.isDoubleSided ? emtra$resolveLinkedBox(world, pos, entity, true) : IMtrSignalLink.NO_LINK;
+		final long frontBox = SignalLampResolver.resolveLinkedBox(world, pos, entity, false);
+		final long backBox = entity.isDoubleSided ? SignalLampResolver.resolveLinkedBox(world, pos, entity, true) : IMtrSignalLink.NO_LINK;
 		if (frontBox == IMtrSignalLink.NO_LINK && backBox == IMtrSignalLink.NO_LINK) {
 			return;
 		}
@@ -93,8 +94,8 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 			final SignalAspectConfig aspectConfig;
 			final int occupiedAspect;
 			if (linkedBox != IMtrSignalLink.NO_LINK) {
-				signalState = emtra$resolveBoxState(world, linkedBox);
-				aspectConfig = emtra$resolveAspectConfig(world, linkedBox);
+				signalState = SignalLampResolver.resolveBoxState(world, linkedBox);
+				aspectConfig = SignalLampResolver.resolveAspectConfig(world, linkedBox);
 				occupiedAspect = signalState.toMtrAspect(now);
 			} else {
 				signalState = SignalState.GREEN;
@@ -103,7 +104,9 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 			}
 
 			if (aspectConfig.customEnabled && !isSemaphore) {
-				emtra$renderCustomLamps(sideTransform, aspectConfig, signalState, this.aspects, now);
+				final SignalHead detected = SignalHead.detect(state.getBlock().data);
+				final SignalHead head = detected.count == this.aspects ? detected : SignalHead.fromCode(this.aspects);
+				emtra$renderCustomLamps(sideTransform, SignalLampResolver.forHead(aspectConfig, head), signalState, this.aspects, now);
 			} else {
 				this.render(sideTransform, entity, tickDelta, occupiedAspect, isBackSide);
 			}
@@ -115,57 +118,6 @@ public abstract class RenderSignalBaseMixin<T extends BlockSignalBase.BlockEntit
 		final ObjectArrayList<String> empty = new ObjectArrayList<>();
 		entity.checkForRedstoneUpdate(redstoneLevel, empty, empty);
 		ci.cancel();
-	}
-
-	@Unique
-	private static long emtra$resolveLinkedBox(World world, BlockPos signalPos, BlockSignalBase.BlockEntityBase entity, boolean isBackSide) {
-		if ((Object) entity instanceof IMtrSignalLink) {
-			final long explicit = ((IMtrSignalLink) (Object) entity).emtra$getLinkedSignalBox(isBackSide);
-			if (explicit != IMtrSignalLink.NO_LINK) {
-				return explicit;
-			}
-		}
-		// Direct Create-style mounting: any classic MTR signal placed on top of a Signal Box
-		// (directly or up to 8 blocks up a signal pole / stacked signal post) follows that Signal Box automatically!
-		for (int dy = 1; dy <= 8; dy++) {
-			final BlockPos below = signalPos.down(dy);
-			final Object belowBlock = world.getBlockState(below).getBlock().data;
-			if (belowBlock instanceof BlockSignalBox) {
-				return below.asLong();
-			}
-			if (!(belowBlock instanceof BlockSignalBase)
-					&& !belowBlock.getClass().getSimpleName().contains("SignalPole")
-					&& !belowBlock.getClass().getSimpleName().contains("Pole")) {
-				break;
-			}
-		}
-		return IMtrSignalLink.NO_LINK;
-	}
-
-	@Unique
-	private static SignalState emtra$resolveBoxState(World world, long boxPosLong) {
-		final EmtraSignalClientCache.BoxClientState cached = EmtraSignalClientCache.getBoxState(boxPosLong);
-		if (cached != null) {
-			return cached.state;
-		}
-		final BlockEntity rawBe = world.getBlockEntity(BlockPos.fromLong(boxPosLong));
-		if (rawBe != null && rawBe.data instanceof BlockSignalBox.BlockEntity) {
-			return ((BlockSignalBox.BlockEntity) rawBe.data).getSignalState();
-		}
-		return SignalState.INVALID;
-	}
-
-	@Unique
-	private static SignalAspectConfig emtra$resolveAspectConfig(World world, long boxPosLong) {
-		final EmtraSignalClientCache.BoxClientState cached = EmtraSignalClientCache.getBoxState(boxPosLong);
-		if (cached != null && cached.parsedAspectConfig != null) {
-			return cached.parsedAspectConfig;
-		}
-		final BlockEntity rawBe = world.getBlockEntity(BlockPos.fromLong(boxPosLong));
-		if (rawBe != null && rawBe.data instanceof BlockSignalBox.BlockEntity) {
-			return ((BlockSignalBox.BlockEntity) rawBe.data).getParsedAspectConfig();
-		}
-		return SignalAspectConfig.DEFAULT;
 	}
 
 	@Unique

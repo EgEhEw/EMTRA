@@ -31,6 +31,8 @@ public final class DisplayTextCache {
 	private static final JcmSlot[] JCM_TABLE = new JcmSlot[TABLE_SIZE];
 	private static final WidthSlot[] WIDTH_TABLE = new WidthSlot[TABLE_SIZE];
 	private static MutableText lastMtrText;
+	private static final String[] FONT_NAMES = new String[32];
+	private static final Identifier[] FONT_IDS = new Identifier[FONT_NAMES.length];
 
 	static {
 		for (int i = 0; i < TABLE_SIZE; i++) {
@@ -71,6 +73,17 @@ public final class DisplayTextCache {
 			return text;
 		}
 		return IDrawing.withMTRFont(text);
+	}
+
+	/** TextInfo.withFont parses the same resource identifier once per displayed line. */
+	public static Identifier fontId(String font) {
+		if (!EmtraClientConfig.RENDER_OPTIMIZATIONS || font == null) return new Identifier(font);
+		final int i = font.hashCode() & (FONT_NAMES.length - 1);
+		if (!font.equals(FONT_NAMES[i])) {
+			FONT_IDS[i] = new Identifier(font);
+			FONT_NAMES[i] = font;
+		}
+		return FONT_IDS[i];
 	}
 
 	/** Lookup for JCM {@code TextInfo.toMutableText()}, or null on cache miss. */
@@ -120,6 +133,8 @@ public final class DisplayTextCache {
 	/** Clears all cached text and width entries (for tests or reloads). */
 	public static void clear() {
 		lastMtrText = null;
+		java.util.Arrays.fill(FONT_IDS, null);
+		java.util.Arrays.fill(FONT_NAMES, null);
 		for (int i = 0; i < TABLE_SIZE; i++) {
 			MTR_TABLE[i].text = null;
 			MTR_TABLE[i].raw = null;

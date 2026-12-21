@@ -556,6 +556,31 @@ public final class FastOcclusionMath {
 	}
 
 	/**
+	 * Noclip exposes the first cavity along each sight line. Different tracks may be in
+	 * different cavities, so a single air origin (especially the last one behind us)
+	 * cannot describe this view. Only the worker runs these longer rays.
+	 */
+	public static boolean isRailVisibleFromSolid(RailSamples samples, double cx, double cy, double cz,
+			int reach, SparseOcclusionCache cache, VoxelOpaqueSampler sampler) {
+		if (cx + reach < samples.minX || cx - reach > samples.maxX
+				|| cy + reach < samples.minY || cy - reach > samples.maxY
+				|| cz + reach < samples.minZ || cz - reach > samples.maxZ) {
+			return false;
+		}
+		final int bx = floor(cx), by = floor(cy), bz = floor(cz);
+		for (int pass = 0; pass < 2; pass++) {
+			final float[] points = pass == 0 ? samples.centerPts : samples.envelopePts;
+			for (int i = 0; i < points.length; i += 3) {
+				if (tracePoint(cx, cy, cz, points[i], points[i + 1], points[i + 2],
+						pass == 1, bx, by, bz, reach, cache, sampler, true)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Zero-allocation Amanatides-Woo 3D DDA line-of-sight raycast from {@code (cx, cy, cz)} to {@code (tx, ty, tz)}.
 	 * Never rejects the camera's own starting voxel (wall-clipping tolerance); caches voxel opacity in
 	 * {@code opacityCache} relative to {@code (camBlockX, camBlockY, camBlockZ)}.
@@ -569,6 +594,15 @@ public final class FastOcclusionMath {
 			SparseOcclusionCache opacityCache,
 			VoxelOpaqueSampler sampler
 	) {
+		return tracePoint(cx, cy, cz, tx, ty, tz, requireTargetNonOpaque,
+				camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler, false);
+	}
+
+	private static boolean tracePoint(
+			double cx, double cy, double cz, double tx, double ty, double tz,
+			boolean requireTargetNonOpaque, int camBlockX, int camBlockY, int camBlockZ,
+			int reach, SparseOcclusionCache opacityCache, VoxelOpaqueSampler sampler, boolean insideSolid
+	) {
 		int x = floor(cx);
 		int y = floor(cy);
 		int z = floor(cz);
@@ -577,7 +611,7 @@ public final class FastOcclusionMath {
 		final int ez = floor(tz);
 
 		if (x == ex && y == ey && z == ez) {
-			return true;
+			return !insideSolid;
 		}
 		if (Math.abs(ex - camBlockX) >= reach || Math.abs(ey - camBlockY) >= reach || Math.abs(ez - camBlockZ) >= reach) {
 			return false;
@@ -622,13 +656,18 @@ public final class FastOcclusionMath {
 				}
 			}
 			if (x == ex && y == ey && z == ez) {
-				return true;
+				return !insideSolid || !isOpaqueCached(x, y, z, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler);
 			}
 			if (isOpaqueCached(x, y, z, camBlockX, camBlockY, camBlockZ, reach, opacityCache, sampler)) {
-				return false;
+				if (!insideSolid) {
+					return false;
+				}
+			} else {
+				// Once in air, even a one-block wall must occlude the next tunnel.
+				insideSolid = false;
 			}
 		}
-		return true;
+		return !insideSolid;
 	}
 
 	private static boolean isOpaqueCached(

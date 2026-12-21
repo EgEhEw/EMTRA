@@ -2,6 +2,7 @@ package com.egehew.emtra.render.mixin;
 
 import com.egehew.emtra.render.CatenaryCache;
 import com.egehew.emtra.render.RailRenderCache;
+import com.egehew.emtra.render.RailQuadCache;
 import com.egehew.emtra.render.StationSignRendering;
 import com.egehew.emtra.render.EmtraClientConfig;
 import com.egehew.emtra.signal.EmtraPauseState;
@@ -94,8 +95,14 @@ public abstract class MainRendererMixin {
 		com.egehew.emtra.render.JcmClockProbe.frame();
 	}
 
+	@Inject(method = "render(Lorg/mtr/mod/entity/EntityRendering;FFLorg/mtr/mapping/mapper/GraphicsHolder;I)V", at = @At("RETURN"), require = 0, remap = false)
+	private void emtra$endFrame(CallbackInfo ci) {
+		com.egehew.emtra.render.DoorCheckCache.endFrame();
+	}
+
 	@Inject(method = "render(Lorg/mtr/mapping/mapper/GraphicsHolder;Lorg/mtr/mapping/holder/Vector3d;)V", at = @At(value = "INVOKE", target = "Lorg/mtr/mod/render/RenderRails;render()V"), remap = false)
 	private static void emtra$enqueueStationSigns(GraphicsHolder graphics, Vector3d offset, CallbackInfo ci) {
+		RailQuadCache.beginFrame();
 		StationSignRendering.enqueue(graphics, offset);
 	}
 
@@ -115,6 +122,10 @@ public abstract class MainRendererMixin {
 
 	@Inject(method = "scheduleRender(Lorg/mtr/mapping/holder/Identifier;ZLorg/mtr/mod/render/QueuedRenderLayer;Ljava/util/function/BiConsumer;)V", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
 	private static void emtra$wrapTextured(Identifier texture, boolean priority, QueuedRenderLayer layer, BiConsumer<GraphicsHolder, Vector3d> consumer, CallbackInfo ci) {
+		if (RailQuadCache.offer(texture, priority, layer, consumer)) {
+			ci.cancel();
+			return;
+		}
 		final BiConsumer<GraphicsHolder, Vector3d> signLayer = StationSignRendering.separateSignLayers(priority, consumer);
 		if (signLayer != consumer) {
 			MainRenderer.scheduleRender(texture, priority, layer, signLayer);

@@ -1,5 +1,6 @@
 package com.egehew.emtra.signal.mc.client;
 
+import com.egehew.emtra.signal.SignalHead;
 import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalAspectConfig.LampColor;
 import com.egehew.emtra.signal.SignalModelIds;
@@ -59,7 +60,8 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 
 	// Top bar
 	private final ButtonWidgetExtension buttonCustomToggle;
-	private final ButtonWidgetExtension buttonLayoutAspects;
+	private final SignalHead head;
+	private final SignalAspectConfig defaults;
 
 	// 4 Tabs
 	private final ButtonWidgetExtension buttonTabGreen;
@@ -101,7 +103,7 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 			SignalType signalType,
 			@Nullable String modelId,
 			@Nullable String initialAspectConfig,
-			int detectedAspects,
+			int headCode,
 			@Nullable Consumer<String> onSaveCallback
 	) {
 		super(parentScreen);
@@ -110,28 +112,15 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 		this.modelId = SignalModelIds.normalize(modelId);
 		this.onSaveCallback = onSaveCallback;
 
-		final int safeDetected = SignalAspectConfig.clampAspects(detectedAspects);
 		final SignalAspectConfig parsed = SignalAspectConfig.fromCompactString(initialAspectConfig);
-		if (parsed.customEnabled) {
-			this.working = parsed.copy();
-		} else {
-			this.working = SignalAspectConfig.createDefaultsForAspects(safeDetected, false);
-		}
+		final SignalHead detected = SignalHead.fromCode(headCode);
+		this.head = detected == SignalHead.UNKNOWN ? parsed.head() : detected;
+		this.working = head.adapt(parsed);
+		this.defaults = head.adapt(SignalAspectConfig.DEFAULT);
 
 		// Top bar
 		this.buttonCustomToggle = new ButtonWidgetExtension(0, 0, 232, 20, TextHelper.literal(""), btn -> {
 			working.customEnabled = !working.customEnabled;
-			refreshWidgets();
-		});
-		this.buttonLayoutAspects = new ButtonWidgetExtension(0, 0, 126, 20, TextHelper.literal(""), btn -> {
-			final int nextAspects = working.layoutAspects >= 4 ? 2 : working.layoutAspects + 1;
-			working.layoutAspects = nextAspects;
-			if (!working.posOverride) {
-				working.resetPositionsForAspects(nextAspects);
-			}
-			if (selectedPosSlot >= visibleSlotCount()) {
-				selectedPosSlot = 0;
-			}
 			refreshWidgets();
 		});
 
@@ -188,7 +177,7 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 
 		// Bottom buttons
 		this.buttonResetAll = new ButtonWidgetExtension(0, 0, 96, 20, TextHelper.translatable("gui.emtra.aspect.reset_all"), btn -> {
-			working.resetColorsForAspects(working.layoutAspects);
+			head.resetColors(working);
 			working.resetPositionsForAspects(working.layoutAspects);
 			working.posOverride = false;
 			refreshWidgets();
@@ -241,7 +230,9 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 		}
 		final LampColor[] slots = getEditingSlots();
 		final LampColor current = slots[slot] == null ? LampColor.OFF : slots[slot];
-		slots[slot] = forward ? current.next() : current.prev();
+		LampColor next = forward ? current.next() : current.prev();
+		if (head.magic() && next == LampColor.BLUE) next = forward ? next.next() : next.prev();
+		slots[slot] = next;
 		refreshWidgets();
 	}
 
@@ -291,6 +282,9 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 	}
 
 	private MutableText getSlotLabel(int slot) {
+		if (head == SignalHead.DE_MAIN && (slot == 1 || slot == 2) || head == SignalHead.DE_DISTANT && slot > 0) {
+			return TextHelper.translatable(slot == 1 ? "gui.emtra.aspect.slot_left" : "gui.emtra.aspect.slot_right");
+		}
 		final int a = working.layoutAspects;
 		if (a == 2) {
 			if (slot == 0) {
@@ -330,14 +324,10 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 		buttonCustomToggle.setMessage2(Text.cast(TextHelper.translatable(
 				working.customEnabled ? "gui.emtra.aspect.custom_on" : "gui.emtra.aspect.custom_off"
 		)));
-		buttonLayoutAspects.setMessage2(Text.cast(TextHelper.translatable(
-				"gui.emtra.aspect.layout_aspects", working.layoutAspects
-		)));
-
 		buttonTabGreen.setActiveMapped(activeTab != Tab.GREEN);
 		buttonTabYellow.setActiveMapped(activeTab != Tab.YELLOW);
 		buttonTabRed.setActiveMapped(activeTab != Tab.RED);
-		buttonTabPosition.setActiveMapped(activeTab != Tab.POSITION);
+		buttonTabPosition.setActiveMapped(!head.magic() && activeTab != Tab.POSITION);
 
 		final boolean isColorTab = activeTab != Tab.POSITION;
 		final int slotCount = visibleSlotCount();
@@ -450,9 +440,7 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 
 		final int topRowY = topY + 16;
 		IDrawing.setPositionAndWidth(buttonCustomToggle, contentX, topRowY, 232);
-		IDrawing.setPositionAndWidth(buttonLayoutAspects, contentX + 238, topRowY, 126);
 		addChild(new ClickableWidget(buttonCustomToggle));
-		addChild(new ClickableWidget(buttonLayoutAspects));
 
 		final int tabY = topY + 42;
 		final int tabW = 62;
@@ -558,6 +546,10 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 				width / 2, topY + 2, 0xFFFFFFFF
 		);
 
+		graphicsHolder.drawCenteredText(TextHelper.translatable(
+				head.magic() ? "gui.emtra.aspect.layout_magic" : "gui.emtra.aspect.layout_aspects",
+				working.layoutAspects), contentX + 301, topY + 22, 0xFFB5E6FF);
+
 		// Left panel contextual labels
 		if (activeTab != Tab.POSITION) {
 			final String headerKey;
@@ -629,7 +621,8 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 
 		// MTR signal head dark housing silhouette
 		final int aspects = working.layoutAspects;
-		final int housingW = (aspects == 2 ? 6 : 5) * scale;
+		final boolean split = head == SignalHead.DE_MAIN || head == SignalHead.DE_DISTANT;
+		final int housingW = (split ? 10 : aspects == 2 ? 6 : 5) * scale;
 		final int housingH = (aspects == 2 ? 12 : (aspects == 3 ? 15 : 16)) * scale;
 		final int housingLeft = canvasX + (canvasSize - housingW) / 2;
 		final int housingTop = canvasBottom - housingH;
@@ -639,7 +632,7 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 		// Resolve which slots to draw in the preview
 		final SignalAspectConfig previewCfg = working.customEnabled
 				? working
-				: SignalAspectConfig.createDefaultsForAspects(aspects, true);
+				: defaults;
 		final LampColor[] slots = previewCfg.getSlotsFor(previewState);
 		final int drawCount = previewCfg.posOverride ? SignalAspectConfig.MAX_SLOTS : aspects;
 
@@ -649,8 +642,9 @@ public final class EmtraSignalAspectScreen extends MTRScreenBase {
 		final int lampPx = Math.max(2, Math.round(sizePx * scale));
 
 		for (int s = 0; s < drawCount; s++) {
-			final float cxPx = previewCfg.posOverride ? previewCfg.slotXPx[s] : 0.0F;
-			final float yBottomPx = previewCfg.posOverride
+			final boolean paired = split && (s == 1 || s == 2);
+			final float cxPx = paired ? (s == 1 ? -2.2F : 2.2F) : previewCfg.posOverride ? previewCfg.slotXPx[s] : 0.0F;
+			final float yBottomPx = paired ? (head == SignalHead.DE_MAIN ? 6.5F : 3.5F) : previewCfg.posOverride
 					? previewCfg.slotYPx[s]
 					: SignalAspectConfig.getMtrDefaultSlotYPx(aspects, s);
 

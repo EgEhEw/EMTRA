@@ -33,7 +33,7 @@ public class EmtraConfigScreen extends MTRScreenBase {
 
 	private static final int ROW_HEIGHT = 16;
 	private static final int CONTROL_WIDTH = 130;
-	private static final int TOP = 22;
+	private static final int TOP = 44;
 	private static final int BOTTOM_MARGIN = 30;
 
 	private int scroll;
@@ -41,6 +41,11 @@ public class EmtraConfigScreen extends MTRScreenBase {
 
 	private final List<Row> rows = new ArrayList<>();
 	private final ButtonWidgetExtension buttonDone;
+	private final ButtonWidgetExtension generalTab;
+	private final ButtonWidgetExtension debuggingTab;
+	private final int debugStart;
+	private boolean debugging;
+	private int generalScroll;
 
 	public EmtraConfigScreen(@Nullable Screen previousScreen) {
 		super(previousScreen);
@@ -60,14 +65,11 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		});
 		toggle("options.emtra.signal_block_overlay", () -> EmtraClientConfig.SIGNAL_BLOCK_OVERLAY, value -> EmtraClientConfig.SIGNAL_BLOCK_OVERLAY = value);
 		section("options.emtra.section_render");
-		toggle("options.emtra.render_instancing", () -> EmtraClientConfig.RENDER_INSTANCING, value -> EmtraClientConfig.RENDER_INSTANCING = value);
-		toggle("options.emtra.render_rail_cache", () -> EmtraClientConfig.RENDER_RAIL_CACHE, value -> EmtraClientConfig.RENDER_RAIL_CACHE = value);
-		toggle("options.emtra.render_catenary_cache", () -> EmtraClientConfig.RENDER_CATENARY_CACHE, value -> EmtraClientConfig.RENDER_CATENARY_CACHE = value);
+		toggle("options.emtra.render_optimizations", () -> EmtraClientConfig.RENDER_OPTIMIZATIONS, value -> EmtraClientConfig.RENDER_OPTIMIZATIONS = value);
 		toggle("options.emtra.advanced_sway", () -> EmtraClientConfig.ADVANCED_SWAY, value -> EmtraClientConfig.ADVANCED_SWAY = value);
 		slider("options.emtra.sway_horizontal", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_HORIZONTAL, value -> EmtraClientConfig.SWAY_HORIZONTAL = value);
 		slider("options.emtra.sway_vertical", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_VERTICAL, value -> EmtraClientConfig.SWAY_VERTICAL = value);
 		slider("options.emtra.sway_brake_pitch", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_BRAKE_PITCH, value -> EmtraClientConfig.SWAY_BRAKE_PITCH = value);
-		toggle("options.emtra.render_stats", () -> EmtraClientConfig.RENDER_STATS, value -> EmtraClientConfig.RENDER_STATS = value);
 		section("options.emtra.section_sound");
 		toggle("options.emtra.train_muffle", () -> EmtraClientConfig.TRAIN_MUFFLE, value -> EmtraClientConfig.TRAIN_MUFFLE = value);
 		slider("options.emtra.train_muffle_volume", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME, value -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME = value);
@@ -75,13 +77,24 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		slider("options.emtra.train_muffle_door_open", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN = value);
 		slider("options.emtra.train_muffle_fade", 25, 100, " ms", () -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS = value);
 		slider("options.emtra.train_muffle_door_fade", 20, 50, " ms", () -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS = value);
+
+		debugStart = rows.size();
+		toggle("options.emtra.render_stats", () -> EmtraClientConfig.RENDER_STATS, value -> EmtraClientConfig.RENDER_STATS = value);
+		toggle("options.emtra.sway_debug", () -> EmtraClientConfig.SWAY_DEBUG, value -> EmtraClientConfig.SWAY_DEBUG = value);
 		toggle("options.emtra.sound_debug", () -> EmtraClientConfig.SOUND_DEBUG, value -> EmtraClientConfig.SOUND_DEBUG = value);
+		generalTab = new ButtonWidgetExtension(0, 0, 0, 18, TextHelper.translatable("options.emtra.general"), button -> selectTab(false));
+		debuggingTab = new ButtonWidgetExtension(0, 0, 0, 18, TextHelper.translatable("options.emtra.debugging"), button -> selectTab(true));
 		buttonDone = new ButtonWidgetExtension(0, 0, 0, 20, TextHelper.translatable("gui.done"), button -> onClose2());
 	}
 
 	@Override
 	protected void init2() {
 		super.init2();
+		final int tabWidth = Math.min(130, getWidthMapped() / 2 - 12);
+		IDrawing.setPositionAndWidth(generalTab, getWidthMapped() / 2 - tabWidth - 2, 20, tabWidth);
+		IDrawing.setPositionAndWidth(debuggingTab, getWidthMapped() / 2 + 2, 20, tabWidth);
+		addChild(new ClickableWidget(generalTab));
+		addChild(new ClickableWidget(debuggingTab));
 		final int controlX = getWidthMapped() - 20 - CONTROL_WIDTH;
 		for (final Row row : rows) {
 			if (row.button != null) {
@@ -100,26 +113,42 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		layout();
 	}
 
+	private void selectTab(boolean showDebugging) {
+		if (!debugging) generalScroll = scroll;
+		debugging = showDebugging;
+		scroll = debugging ? 0 : generalScroll;
+		layout();
+	}
+
 	/** Places the rows for the current scroll position; rows outside the list area are moved off screen. */
 	private void layout() {
 		final int bottom = getHeightMapped() - BOTTOM_MARGIN;
+		generalTab.setActiveMapped(debugging);
+		debuggingTab.setActiveMapped(!debugging);
 		int contentHeight = 0;
-		for (final Row row : rows) {
+		final int start = debugging ? debugStart : 0;
+		final int end = debugging ? rows.size() : debugStart;
+		for (int i = start; i < end; i++) {
+			final Row row = rows.get(i);
 			contentHeight += row.button == null && row.slider == null ? ROW_HEIGHT - 3 : ROW_HEIGHT;
 		}
 		maxScroll = Math.max(0, TOP + contentHeight - bottom);
 		scroll = Math.max(0, Math.min(scroll, maxScroll));
 		int y = TOP - scroll;
-		for (final Row row : rows) {
+		for (int i = 0; i < rows.size(); i++) {
+			final Row row = rows.get(i);
+			final boolean selected = i >= start && i < end;
 			row.y = y;
-			row.visible = y >= TOP - 2 && y + 16 <= bottom;
+			row.visible = selected && y >= TOP - 2 && y + 16 <= bottom;
 			final int widgetY = row.visible ? y : -1000;
 			if (row.button != null) {
+				row.button.setVisibleMapped(row.visible);
 				row.button.setY2(widgetY);
 			} else if (row.slider != null) {
+				new ClickableWidget(row.slider).setVisibleMapped(row.visible);
 				row.slider.setY2(widgetY);
 			}
-			y += row.button == null && row.slider == null ? ROW_HEIGHT - 3 : ROW_HEIGHT;
+			if (selected) y += row.button == null && row.slider == null ? ROW_HEIGHT - 3 : ROW_HEIGHT;
 		}
 	}
 

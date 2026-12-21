@@ -56,6 +56,7 @@ public final class FastOcclusion {
 		final double camX, camY, camZ;
 		final long epoch;
 		final MinecraftClient client;
+		final boolean solidView;
 
 		RailPassTask(MinecraftClientData.RailWrapper[] wrappers, double camX, double camY, double camZ, long epoch, MinecraftClient client) {
 			this.wrappers = wrappers;
@@ -64,6 +65,7 @@ public final class FastOcclusion {
 			this.camZ = camZ;
 			this.epoch = epoch;
 			this.client = client;
+			this.solidView = solidRailView;
 		}
 	}
 
@@ -109,9 +111,11 @@ public final class FastOcclusion {
 	private static volatile double lastAirCamX = Double.NaN, lastAirCamY = Double.NaN, lastAirCamZ = Double.NaN;
 	private static volatile double lastFwdX, lastFwdY, lastFwdZ;
 	private static volatile boolean cameraBuried;
+	private static long insideSince;
+	private static boolean solidRailView;
+	private static final long PILLAR_GRACE_NANOS = 120_000_000L;
 	private static double lastEffCamX = Double.NaN, lastEffCamY = Double.NaN, lastEffCamZ = Double.NaN;
 	private static final double[] SYNC_AIR_ORIGIN = new double[3];
-	private static final double[] WORKER_AIR_ORIGIN = new double[3];
 	private static float lastCamYaw = Float.NaN, lastCamPitch = Float.NaN;
 	private static int lastCamBlockX = Integer.MIN_VALUE, lastCamBlockY = Integer.MIN_VALUE, lastCamBlockZ = Integer.MIN_VALUE;
 	private static long lastLightEpoch = Long.MIN_VALUE;
@@ -266,7 +270,7 @@ public final class FastOcclusion {
 			return;
 		}
 
-		if (cameraBuried) {
+		if (cameraBuried && (fastRail == null || !fastRail.solidView)) {
 			lastWorkerRunNanos = System.nanoTime();
 			return;
 		}
@@ -275,12 +279,16 @@ public final class FastOcclusion {
 		instance.preparePass(world, lastFwdX, lastFwdY, lastFwdZ, lastAirCamX, lastAirCamY, lastAirCamZ);
 
 		// Run vehicles first (< 0.5 ms) before the 1,000+ rail pass so trains reveal without waiting behind rails.
-		if (vehicle != null) {
+		if (!cameraBuried && vehicle != null) {
 			runConsumerSafe(vehicle, instance);
 			instance.resetCache();
 		}
 		if (fastRail != null) {
 			runAsyncRailPass(fastRail, instance);
+		}
+		if (cameraBuried) {
+			lastWorkerRunNanos = System.nanoTime();
+			return;
 		}
 		if (legacyRail != null) {
 			instance.resetCache();
@@ -325,11 +333,8 @@ public final class FastOcclusion {
 		final int reach = instance.getReach();
 		final SparseOcclusionCache opacityCache = instance.getOpacityCache();
 		final FastCullingDataProvider provider = instance.getDataProvider();
-		if (!FastOcclusionMath.resolveAirOrigin(task.camX, task.camY, task.camZ, lastFwdX, lastFwdY, lastFwdZ, lastAirCamX, lastAirCamY, lastAirCamZ, provider, WORKER_AIR_ORIGIN)) {
-			// Buried > 3 blocks deep in solid terrain: freeze existing rail visibility instead of un-culling all rails.
-			return;
-		}
-		final double cx = WORKER_AIR_ORIGIN[0], cy = WORKER_AIR_ORIGIN[1], cz = WORKER_AIR_ORIGIN[2];
+		// The render thread already resolved this snapshot. Never shift a solid view back to lastAir.
+		final double cx = task.camX, cy = task.camY, cz = task.camZ;
 
 		for (int i = 0; i < count; i++) {
 			final MinecraftClientData.RailWrapper wrapper = wrappers[i];
@@ -341,7 +346,9 @@ public final class FastOcclusion {
 				continue;
 			}
 			final RailSamples samples = getOrComputeRailSamples(wrapper, rail);
-			results[i] = FastOcclusionMath.isRailVisible(samples, cx, cy, cz, reach, opacityCache, provider, true);
+			results[i] = task.solidView
+					? FastOcclusionMath.isRailVisibleFromSolid(samples, cx, cy, cz, reach, opacityCache, provider)
+					: FastOcclusionMath.isRailVisible(samples, cx, cy, cz, reach, opacityCache, provider, true);
 		}
 
 		PENDING_RAIL_RESULT.set(new RailPassResult(wrappers, results, task.epoch));
@@ -461,20 +468,26 @@ public final class FastOcclusion {
 			SYNC_DATA_PROVIDER.beginPass(world);
 		}
 
-		// Resolve an air raycast origin before diffing camera movement:
-		// brushing through a 1x1 pillar reuses lastAirCam (zero movement, zero un-cull bomb, zero FPS hit),
-		// noclipping through a stone ceiling snaps to the tunnel air directly in view, and deep burial freezes state.
-		if (!FastOcclusionMath.resolveAirOrigin(rawX, rawY, rawZ, fwdX, fwdY, fwdZ, lastAirCamX, lastAirCamY, lastAirCamZ, SYNC_DATA_PROVIDER, SYNC_AIR_ORIGIN)) {
-			cameraBuried = true;
-			lastLightEpoch = lightEpoch;
-			lastRailCount = railCount;
+		// Preserve lastAir for brief pillar crossings. Sustained noclip needs the actual camera
+		// even when there is no nearby air. Keep vehicle/lift culling on the old air-origin path.
+		final boolean inSolid = FastOcclusionMath.isCameraInsideOpaque(rawX, rawY, rawZ, SYNC_DATA_PROVIDER);
+		final long now = System.nanoTime();
+		if (!inSolid) {
+			insideSince = 0L;
+		} else if (insideSince == 0L) {
+			insideSince = now;
+		}
+		final boolean previousSolidView = solidRailView;
+		solidRailView = inSolid && now - insideSince >= PILLAR_GRACE_NANOS;
+		cameraBuried = inSolid && !FastOcclusionMath.resolveAirOrigin(rawX, rawY, rawZ, fwdX, fwdY, fwdZ,
+				lastAirCamX, lastAirCamY, lastAirCamZ, SYNC_DATA_PROVIDER, SYNC_AIR_ORIGIN);
+		if (cameraBuried && !solidRailView) {
 			return;
 		}
-		cameraBuried = false;
-		final double cx = SYNC_AIR_ORIGIN[0];
-		final double cy = SYNC_AIR_ORIGIN[1];
-		final double cz = SYNC_AIR_ORIGIN[2];
-		if (cx == rawX && cy == rawY && cz == rawZ) {
+		final double cx = !inSolid || solidRailView ? rawX : SYNC_AIR_ORIGIN[0];
+		final double cy = !inSolid || solidRailView ? rawY : SYNC_AIR_ORIGIN[1];
+		final double cz = !inSolid || solidRailView ? rawZ : SYNC_AIR_ORIGIN[2];
+		if (!inSolid) {
 			lastAirCamX = rawX;
 			lastAirCamY = rawY;
 			lastAirCamZ = rawZ;
@@ -487,7 +500,7 @@ public final class FastOcclusion {
 		final int camBlockY = floor(cy);
 		final int camBlockZ = floor(cz);
 		final boolean camBlockChanged = camBlockX != lastCamBlockX || camBlockY != lastCamBlockY || camBlockZ != lastCamBlockZ;
-		boolean changed = worldChanged || lightChanged || railCountChanged;
+		boolean changed = worldChanged || lightChanged || railCountChanged || previousSolidView != solidRailView;
 		if (Double.isNaN(lastCamX)) {
 			changed = true;
 		} else {
@@ -520,7 +533,7 @@ public final class FastOcclusion {
 		}
 
 		final long dirtyEpoch = DIRTY_EPOCH.get();
-		if (railCount == 0 || COMPLETED_RAIL_EPOCH.get() >= dirtyEpoch) {
+		if (solidRailView || railCount == 0 || COMPLETED_RAIL_EPOCH.get() >= dirtyEpoch) {
 			return;
 		}
 
@@ -571,7 +584,7 @@ public final class FastOcclusion {
 
 	public static void scheduleFastRailPass(WorkerThread worker) {
 		workerThreadRef = worker;
-		if (cameraBuried) {
+		if (cameraBuried && !solidRailView) {
 			return;
 		}
 		final MinecraftClient client = MinecraftClient.getInstance();
@@ -633,6 +646,8 @@ public final class FastOcclusion {
 		lastAirCamX = lastAirCamY = lastAirCamZ = Double.NaN;
 		lastEffCamX = lastEffCamY = lastEffCamZ = Double.NaN;
 		cameraBuried = false;
+		insideSince = 0L;
+		solidRailView = false;
 		lastCamYaw = lastCamPitch = Float.NaN;
 		lastCamBlockX = lastCamBlockY = lastCamBlockZ = Integer.MIN_VALUE;
 		lastLightEpoch = Long.MIN_VALUE;

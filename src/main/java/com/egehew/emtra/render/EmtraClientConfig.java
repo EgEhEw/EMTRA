@@ -14,12 +14,8 @@ import java.util.Properties;
  */
 public final class EmtraClientConfig {
 
-	/** Draw repeated MTR model parts (rails, etc.) that share a mesh with one instanced draw call. */
-	public static volatile boolean RENDER_INSTANCING;
-	/** Cache the model instances MTR queues for each rail instead of recomputing rail curves every frame. */
-	public static volatile boolean RENDER_RAIL_CACHE;
-	/** Draw MSD rigid catenary from cached MTR models instead of rebuilding its quads every frame. */
-	public static volatile boolean RENDER_CATENARY_CACHE;
+	/** MTR model instancing, rail and catenary caches, and repeated door checks. */
+	public static volatile boolean RENDER_OPTIMIZATIONS;
 	/** Replace stock vehicle oscillation with EMTRA's sway and brake pitch. */
 	public static volatile boolean ADVANCED_SWAY;
 	public static volatile int SWAY_HORIZONTAL;
@@ -74,16 +70,14 @@ public final class EmtraClientConfig {
 
 	private static final Path FILE = Paths.get("config", "emtra-client.properties");
 	private static final String COMMENT = "EMTRA client options (also editable in game: Mods > EMTRA > Config). "
-			+ "renderInstancing, renderRailCache, renderCatenaryCache: render optimizations for MTR models, rails and MSD catenary. "
+			+ "renderOptimizations: render optimizations for MTR models, rails and MSD catenary. "
 			+ "advancedSway: replaces MTR sway. advancedSwayHorizontal/Vertical/BrakePitch: strength in percent. "
 			+ "trainMuffle* (experimental): muffles sounds while riding a train (volume/treble/doorOpen in percent, fades in ms). "
 			+ "Train sound fixes are always on.";
 
 	static {
 		final Properties defaults = new Properties();
-		defaults.setProperty("renderInstancing", "true");
-		defaults.setProperty("renderRailCache", "true");
-		defaults.setProperty("renderCatenaryCache", "true");
+		defaults.setProperty("renderOptimizations", "true");
 		defaults.setProperty("advancedSway", "false");
 		defaults.setProperty("advancedSwayHorizontal", "100");
 		defaults.setProperty("advancedSwayVertical", "100");
@@ -111,15 +105,19 @@ public final class EmtraClientConfig {
 				}
 				properties.putAll(saved);
 				migrateSwayOptions(properties, saved);
+				if (!saved.containsKey("renderOptimizations")) {
+					// Respect an explicit opt-out on installations using the old separate switches.
+					final boolean enabled = bool(saved, "renderInstancing", true)
+							&& bool(saved, "renderRailCache", true) && bool(saved, "renderCatenaryCache", true);
+					properties.setProperty("renderOptimizations", Boolean.toString(enabled));
+				}
 				// Rewrite when keys are missing or left over from older versions (obsolete settings).
 				missing = !saved.stringPropertyNames().equals(defaults.stringPropertyNames());
 			}
 		} catch (Exception e) {
 			System.err.println("[EMTRA] Could not read " + FILE + ": " + e);
 		}
-		RENDER_INSTANCING = bool(properties, "renderInstancing", true);
-		RENDER_RAIL_CACHE = bool(properties, "renderRailCache", true);
-		RENDER_CATENARY_CACHE = bool(properties, "renderCatenaryCache", true);
+		RENDER_OPTIMIZATIONS = bool(properties, "renderOptimizations", true);
 		ADVANCED_SWAY = bool(properties, "advancedSway", false);
 		SWAY_HORIZONTAL = integer(properties, "advancedSwayHorizontal", 100, 0, SWAY_MAX_PERCENT);
 		SWAY_VERTICAL = integer(properties, "advancedSwayVertical", 100, 0, SWAY_MAX_PERCENT);
@@ -146,9 +144,7 @@ public final class EmtraClientConfig {
 
 	public static synchronized void save() {
 		final Properties properties = new Properties();
-		properties.setProperty("renderInstancing", String.valueOf(RENDER_INSTANCING));
-		properties.setProperty("renderRailCache", String.valueOf(RENDER_RAIL_CACHE));
-		properties.setProperty("renderCatenaryCache", String.valueOf(RENDER_CATENARY_CACHE));
+		properties.setProperty("renderOptimizations", String.valueOf(RENDER_OPTIMIZATIONS));
 		properties.setProperty("advancedSway", String.valueOf(ADVANCED_SWAY));
 		properties.setProperty("advancedSwayHorizontal", String.valueOf(SWAY_HORIZONTAL));
 		properties.setProperty("advancedSwayVertical", String.valueOf(SWAY_VERTICAL));

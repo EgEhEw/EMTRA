@@ -8,11 +8,25 @@ import com.egehew.emtra.data.RoutingPathData;
 import com.egehew.emtra.data.SidingMufflerConfig;
 import com.egehew.emtra.duck.IVehicle;
 import com.egehew.emtra.render.FastOcclusionMath;
+import com.egehew.emtra.render.DoorScan;
+import com.egehew.emtra.render.MetropolisDoorPatch;
+import com.egehew.emtra.render.PassengerStops;
+import com.egehew.emtra.render.PassengerStopsPatch;
+import com.egehew.emtra.render.EmtraClientConfig;
+import com.egehew.emtra.render.DoorLoopPatch;
+import com.egehew.emtra.signal.SignalHead;
+import com.egehew.emtra.signal.SignalAspectConfig.LampColor;
 import com.egehew.emtra.render.JcmCulledSoundPatch;
 import com.egehew.emtra.render.JcmPidsCache;
+import com.egehew.emtra.render.JcmClockFormat;
+import com.egehew.emtra.render.RailQuadBuffer;
+import com.egehew.emtra.render.RolledQuadCache;
 import com.egehew.emtra.render.PidsTextPatch;
+import com.egehew.emtra.render.RemotePlayerRidePatch;
 import com.egehew.emtra.render.SparseOcclusionCache;
+import com.egehew.emtra.render.VehicleRiderMath;
 import com.egehew.emtra.render.VehicleSeatMath;
+import com.egehew.emtra.render.VehicleSeatPosePatch;
 import com.egehew.emtra.render.VehicleStopSmoothing;
 import com.egehew.emtra.signal.EmtraPauseState;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
@@ -28,6 +42,7 @@ import org.mtr.core.data.*;
 import org.mtr.core.serializer.JsonReader;
 import org.mtr.core.serializer.JsonWriter;
 import org.mtr.core.tool.Angle;
+import org.mtr.mapping.tool.ColorHelper;
 import org.mtr.libraries.com.google.gson.JsonArray;
 import org.mtr.libraries.com.google.gson.JsonObject;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -56,20 +71,41 @@ public final class RegressionChecks {
         testRouting();
         testProviderConfig();
         testMixinTargets();
+        testRailBuffers();
+        testRolledQuads();
         testPidsTextBatch();
         testJcmCulledSoundPatch();
         testJcmPidsCache();
+        Locale original = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            for (Locale locale : List.of(Locale.US, Locale.forLanguageTag("ar-EG"), Locale.US)) {
+                Locale.setDefault(Locale.Category.FORMAT, locale);
+                for (long n : new long[]{0, 3, 12, 59, -1, 60}) {
+                    check(JcmClockFormat.format("%02d", new Object[]{n}).equals(String.format("%02d", n)),
+                            "Clock formatting matches JCM for " + n + " in " + locale);
+                }
+            }
+            check(JcmClockFormat.format("%03d", new Object[]{2L}).equals("002"), "Unknown clock patterns pass through");
+        } finally {
+            Locale.setDefault(Locale.Category.FORMAT, original);
+        }
         testCreateSignalling();
         testSignalAspectConfig();
+        testAutomaticHeads();
+        testDoorScan();
+        testDoorLoopPatch();
+        testPassengerStops();
         testSingleplayerPauseClock();
         testSidingMufflerConfig();
         testDivertedVehiclePersistence();
         testFastOcclusion();
         testSeatFloorSafeguard();
+        testRemoteVehicleRiderFixes();
         testVehicleStopSmoothing();
         testDoorClosingReservationLock();
         testSaveReloadClockAndLargeTickSignals();
-        if (args.length > 0) testMagicBytecode(Path.of(args[0]));
+        if (args.length > 0 && !args[0].isEmpty()) testMagicBytecode(Path.of(args[0]));
+        if (args.length > 1) testFangsuDoors(Path.of(args[1]));
         System.out.println("PASS: " + checks + " regression checks");
     }
 
@@ -276,6 +312,85 @@ public final class RegressionChecks {
                 "Healthy in-range railProgress is left untouched by auto-heal");
     }
 
+    private static boolean railFrame(RailQuadBuffer buffer, int count, double camera, float bank, float v, int tint, boolean mixed) {
+        buffer.begin(camera, -camera, camera);
+        for (int i = 0; i < count; i++) {
+            float x = (float) (i - camera), y = (float) camera, z = (float) -camera;
+            buffer.add(x, y, z, x, y + bank, z + 1, x + 1, y + bank, z + 1, x + 1, y, z,
+                    0, v, 1, 1 - v, tint, mixed && i == 2 ? 0 : 240);
+        }
+        return buffer.finish();
+    }
+
+    private static void testRolledQuads() {
+        record Frame(Object emtra$core, boolean emtra$forward) implements RolledQuadCache.Frame {}
+        Object core = new Object();
+        Frame first = new Frame(core, true);
+        double[] vertices = new double[12];
+        check(roll(first, 1) == null, "Cold rail rotation");
+        RolledQuadCache.save(vertices);
+        check(roll(new Frame(core, true), 1) == vertices, "Recreated frame can reuse the same immutable geometry");
+        check(roll(first, Math.nextUp(1.0)) == null, "Even a small change to the last corner recomputes the rotation");
+        RolledQuadCache.save(null);
+        check(roll(first, 1) == null, "Invalid rotation cannot publish a stale result");
+        RolledQuadCache.save(vertices);
+        check(roll(new Frame(core, false), 1) == null, "Reversing the track changes the roll angle");
+        RolledQuadCache.save(vertices);
+        check(roll(new Frame(new Object(), false), 1) == null, "A new roll profile invalidates the result");
+        RolledQuadCache.save(vertices);
+        check(roll(new Object(), 1) == null, "Unknown FangSu frame bypasses rotation cache");
+        RolledQuadCache.clear();
+        check(roll(new Frame(core, false), 1) == null, "Resource reload clears rail rotations");
+        RolledQuadCache.clear();
+    }
+
+    private static double[] roll(Object frame, double z4) {
+        return RolledQuadCache.lookup(frame, 0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, z4);
+    }
+
+    private static void testRailBuffers() throws Exception {
+        RailQuadBuffer b = new RailQuadBuffer();
+        check(!railFrame(b, 32, 0, .2F, .25F, -1, false), "Capture draws the first rail frame normally");
+        check(railFrame(b, 32, 135.123, .2F, .25F, -1, false), "Camera motion preserves post-roll geometry");
+        check(railFrame(b, 32, -51.41, .2F, .25F, 0xff223344, false), "Flashing colour reuses geometry");
+        // The speed preview changes tint without rebuilding the mesh. Compare against
+        // GraphicsHolder's own ARGB decoder, including MTR 4.0.5's emerald (60 km/h).
+        for (int argb : new int[]{0xff00d93a, 0xff707070, 0xff7f3fb2, 0xff5cdbd5, 0xff00ff00,
+                0xffff0000, 0xff0000ff, 0xff000000, 0xffffffff, 0x80123456, 0xff00d93a}) {
+            int[] expected = new int[1];
+            ColorHelper.unpackColor(argb, (alpha, red, green, blue) ->
+                    expected[0] = (red << 24) | (green << 16) | (blue << 8) | alpha);
+            check(railFrame(b, 32, 0, .2F, .25F, argb, false) && b.modelRgba() == expected[0],
+                    "Cached GPU colour must match the direct rail preview for ARGB " + Integer.toHexString(argb));
+        }
+        check(!railFrame(b, 32, 0, .22F, .25F, -1, false), "Changing rail bank rejects stale mesh");
+        check(!railFrame(b, 32, 0, .22F, .75F, -1, false), "Reversed one-way UV rejects stale mesh");
+        check(!railFrame(b, 16, 0, .22F, .75F, -1, false), "Shorter visible span drops old tail");
+        check(!railFrame(b, 16, 0, .22F, .75F, -1, true), "Mixed segment lighting uses MTR drawing");
+        check(!railFrame(b, 16, 0, .22F, .75F, -1, false)
+                && railFrame(b, 16, 0, .22F, .75F, -1, false), "Stable geometry recovers after fallback");
+        check(!railFrame(b, 2049, 0, .22F, .75F, -1, false), "Oversized batches stay on original path");
+        check(!railFrame(b, 0, 0, 0, 0, 0, false), "Empty rail frame cannot reuse old mesh");
+
+        ClassNode rails = readClass(org.mtr.mod.render.RenderRails.class);
+        MethodNode render = rails.methods.stream().filter(m -> m.name.equals("render") && m.desc.equals("()V")).findFirst().orElseThrow();
+        int starts = 0, ends = 0, shadows = 0, flash = 0;
+        for (AbstractInsnNode insn : render.instructions) {
+            if (insn instanceof IntInsnNode val && val.getOpcode() == Opcodes.BIPUSH) {
+                if (val.operand == -16) starts++;
+                if (val.operand == 16) ends++;
+            }
+            if (insn instanceof MethodInsnNode call && call.name.equals("renderingShadows")) shadows++;
+            if (insn instanceof MethodInsnNode call && call.name.equals("getFlashingLight")) flash++;
+        }
+        check(starts == 3 && ends == 3 && flash == 1, "MTR node search is the expected 33-cubed loop");
+        check(shadows == 1, "Rail pass has one shadow check to reuse");
+        check(rails.methods.stream().anyMatch(m -> m.name.equals("lambda$render$8")
+                && m.desc.equals("(Lorg/mtr/mapping/holder/BlockState;Lorg/mtr/mapping/holder/BlockPos;)Z")), "MTR node predicate matches");
+        check(rails.methods.stream().anyMatch(m -> m.name.equals("renderNode")
+                && m.desc.equals("(Lorg/mtr/mapping/holder/BlockState;Lorg/mtr/mapping/holder/BlockPos;Ljava/util/function/BooleanSupplier;I)V")), "MTR node renderer matches");
+    }
+
     private static void testMixinTargets() throws Exception {
         ClassNode core = readClass(Siding.class);
         ClassNode mixin = readClass(com.egehew.emtra.mixin.SidingMixin.class);
@@ -321,6 +436,10 @@ public final class RegressionChecks {
     }
 
     private static Vehicle signalVehicle(Data railData, long id, double length, List<Rail> rails, List<Position> nodes) {
+        return signalVehicle(railData, id, length, rails, nodes, 0L);
+    }
+
+    private static Vehicle signalVehicle(Data railData, long id, double length, List<Rail> rails, List<Position> nodes, long firstDwell) {
         ObjectArrayList<PathData> path = new ObjectArrayList<>();
         double dist = 0;
         for (int i = 0; i < rails.size(); i++) {
@@ -328,7 +447,7 @@ public final class RegressionChecks {
             Position start = nodes.get(i);
             Position end = nodes.get(i + 1);
             double rLen = r.railMath.getLength();
-            path.add(new PathData(r, 0, 0, 0, dist, dist + rLen, start, r.getStartAngle(start), end, r.getStartAngle(end)));
+            path.add(new PathData(r, 0, i == 0 ? firstDwell : 0, 0, dist, dist + rLen, start, r.getStartAngle(start), end, r.getStartAngle(end)));
             dist += rLen;
         }
         JsonObject root = new JsonObject();
@@ -601,6 +720,27 @@ public final class RegressionChecks {
                 "Stopped train with doors still closing (reserveRail=false) checks green without reserving crossing");
         check(oppA.hasBoxes(false) && !oppA.hasBoxes(true),
                 "Opposite-direction one-way boundary retains only its back-facing box");
+
+        // Reversing on a long platform leaves a short train well behind its departure signal.
+        Vehicle turnback = signalVehicle(d2, 711L, 8.0, List.of(rApp, rApp, rJA, rA),
+                List.of(n20, n0, n20, n40a, n60a), 90000L);
+        EmtraSignalNetwork turnNet = new EmtraSignalNetwork(null);
+        turnNet.upsertSignalBox(7101L, n0, n20, 18.0, true, SignalType.CROSS_SIGNAL, false);
+        turnNet.upsertSignalBox(7102L, n40a, n60a, 2.0, true, SignalType.ENTRY_SIGNAL, false);
+        turnNet.beginTickExplicit(d2, List.of(trainOnA), v -> progressInA);
+        check(turnNet.scout(turnback, 28, 0, 80, true, true) >= 0 && turnNet.getActiveReservationCount() == 0,
+                "Short reversing train waits with doors open for an occupied exit");
+        turnNet.beginTickExplicit(d2, List.of(), v -> 0);
+        check(turnNet.scout(turnback, 28, 0, 80, true, true) < 0 && turnNet.getActiveReservationCount() >= 2,
+                "Short reversing train claims the clear crossover at door close");
+        check(turnNet.scout(approachingA, 16, 0, 60, true, true) >= 0,
+                "Competing train cannot steal the crossing on the same tick");
+        check(turnNet.scout(turnback, 28.01, 0, 80, true, false) < 0 && turnNet.getActiveReservationCount() >= 2,
+                "Own reservation permits immediate departure and stays locked while rolling out");
+
+        turnNet.clearVehicleReservations(turnback.getId());
+        check(turnNet.scout(approachingA, 16, 0, 60, true, true) < 0,
+                "Waiting competitor can depart as soon as the reservation is released");
 
         // 8. Signal-aware alternate platform check: isPathRangeBlocked detects occupied or reserved platform blocks!
         net7.beginTickExplicit(d2, List.of(trainOnA), v -> progressInA);
@@ -972,6 +1112,25 @@ public final class RegressionChecks {
         }
         int disabled = 0, redirected = 0;
         try (JarFile jar = new JarFile(magicJar.toFile())) {
+            final var magicSignal = jar.getJarEntry("org/justnoone/jme/client/render/RenderMagicSignal.class");
+            if (magicSignal != null) {
+                ClassNode renderer = new ClassNode();
+                try (var stream = jar.getInputStream(magicSignal)) {
+                    new ClassReader(stream).accept(renderer, 0);
+                }
+                Set<String> lampLoops = new HashSet<>();
+                for (MethodNode method : renderer.methods) {
+                    for (AbstractInsnNode instruction : method.instructions) {
+                        if (instruction instanceof MethodInsnNode call && call.name.equals("renderLamp")
+                                && call.desc.equals("(Ljava/lang/String;Ljava/lang/String;ZLorg/mtr/mod/render/StoredMatrixTransformations;I)V"))
+                            lampLoops.add(method.name);
+                    }
+                }
+                check(lampLoops.equals(Set.of("render", "renderGerman")), "MAGIC uses both supported native lamp loops");
+                for (String texture : List.of("red", "green", "yellow", "white", "off"))
+                    check(jar.getJarEntry("assets/jme/textures/block/signal_lamp_" + texture + ".png") != null,
+                            "MAGIC supplies the requested " + texture + " lens");
+            }
             for (String name : List.of("VehicleAlternativePlatformRerouteMixin", "DepotAlternativePlatformMixin", "SidingDivertedArrivalsMixin",
                     "ArrivalsRequestAlternativePlatformMixin", "SidingDynamicPlatformRerouteMixin", "DashboardScreenAlternativePlatformMixin",
                     "SidingFlexibleTimetableMixin", "VehicleExtraDataAlternativePlatformMixin", "VehicleMinimumDwellMixin")) {
@@ -1014,6 +1173,185 @@ public final class RegressionChecks {
         }
         check(disabled == 7, "All seven competing Magic callbacks are disabled (found " + disabled + ")");
         check(redirected == 1, "Magic first-platform selector is replaced exactly once");
+    }
+
+    private static void testDoorLoopPatch() throws Exception {
+        ClassNode owner = readClass(org.mtr.mod.render.RenderVehicleHelper.class);
+        MethodNode method = owner.methods.stream().filter(m -> m.name.equals("canOpenDoors")).findFirst().orElseThrow();
+        // Simulate a RETURN injector such as Metropolis. Both the hit and miss must reach it.
+        AbstractInsnNode ret = method.instructions.getLast();
+        while (ret.getOpcode() != Opcodes.IRETURN) ret = ret.getPrevious();
+        MethodInsnNode addon = new MethodInsnNode(Opcodes.INVOKESTATIC, "Addon", "doors", "(Z)Z", false);
+        method.instructions.insertBefore(ret, addon);
+        check(!MetropolisDoorPatch.apply(owner), "No Metropolis optimization in plain MTR");
+        check(DoorLoopPatch.apply(owner), "Recognize MTR's platform scan after addon injections");
+        int size = method.instructions.size();
+        check(DoorLoopPatch.apply(owner) && method.instructions.size() == size, "Only patch the door loop once");
+        new Analyzer<>(new BasicVerifier()).analyze(owner.name, method);
+        int begin = -1, hit = -1, scan = -1, capture = -1, write = -1, finish = -1;
+        for (AbstractInsnNode i : method.instructions) {
+            int index = method.instructions.indexOf(i);
+            if (i instanceof JumpInsnNode jump && i.getOpcode() == Opcodes.IFGE && begin >= 0 && scan < 0) {
+                hit = method.instructions.indexOf(jump.label);
+            }
+            if (!(i instanceof MethodInsnNode call)) continue;
+            switch (call.name) {
+                case "beginMtr" -> begin = index;
+                case "getBlockState" -> scan = index;
+                case "rememberDoor" -> capture = index;
+                case "setDoorValue" -> write = index;
+                case "finishMtr" -> finish = index;
+            }
+        }
+        check(begin >= 0 && begin < scan && scan < capture && capture < write, "Record unlocked doors on a normal scan");
+        check(write < hit && hit < finish && finish < method.instructions.indexOf(addon)
+                && addon.getNext() == ret, "Hits skip the scan but run the original return hooks");
+        ClassNode changed = readClass(org.mtr.mod.render.RenderVehicleHelper.class);
+        MethodNode other = changed.methods.stream().filter(m -> m.name.equals("canOpenDoors")).findFirst().orElseThrow();
+        for (AbstractInsnNode i : other.instructions) {
+            if (i instanceof MethodInsnNode call && call.name.equals("setDoorValue")) call.name = "differentDoorUpdate";
+        }
+        int originalSize = other.instructions.size();
+        check(!DoorLoopPatch.apply(changed) && originalSize == other.instructions.size(), "Unknown door update keeps the original loop");
+    }
+
+    private static void testPassengerStops() {
+        boolean enabled = EmtraClientConfig.RENDER_OPTIMIZATIONS;
+        try {
+            for (boolean useFastPath : new boolean[]{false, true}) {
+                EmtraClientConfig.RENDER_OPTIMIZATIONS = useFastPath;
+                List<Integer> seen = new ArrayList<>();
+                check(PassengerStops.allMatch(List.of(), stop -> false), "Empty route");
+                check(PassengerStops.allMatch(List.of(1, 2), stop -> stop > 0), "All passenger stops");
+                check(!PassengerStops.allMatch(List.of(1, 0, 2), stop -> {
+                    seen.add(stop);
+                    return stop > 0;
+                }) && seen.equals(List.of(1, 0)), "Keep FangSu predicate order and short circuit");
+            }
+        } finally {
+            EmtraClientConfig.RENDER_OPTIMIZATIONS = enabled;
+        }
+    }
+
+    private static void testFangsuDoors(Path path) throws Exception {
+        ClassNode stops = new ClassNode();
+        try (JarFile jar = new JarFile(path.toFile())) {
+            var entry = jar.getJarEntry("com/fangsu/mixin/JcmStopsDataCacheMixin.class");
+            if (entry != null) {
+                try (var stream = jar.getInputStream(entry)) {
+                    new ClassReader(stream).accept(stops, 0);
+                }
+                check(PassengerStopsPatch.apply(stops), "Recognize the FangSu passenger filter");
+                for (MethodNode m : stops.methods) {
+                    if (m.name.endsWith("fangsu$alignPassengerInterchanges")) new Analyzer<>(new BasicVerifier()).analyze(stops.name, m);
+                }
+                check(!PassengerStopsPatch.apply(stops), "Passenger filter only patched once");
+            }
+        }
+        ClassNode owner = new ClassNode();
+        try (JarFile jar = new JarFile(path.toFile());
+             var stream = jar.getInputStream(jar.getJarEntry("com/fangsu/mixin/TrainMixin.class"))) {
+            new ClassReader(stream).accept(owner, 0);
+        }
+        MethodNode method = owner.methods.stream().filter(m -> m.name.equals("canOpenDoors")).findFirst().orElseThrow();
+        AbstractInsnNode[] original = method.instructions.toArray();
+        check(!MetropolisDoorPatch.apply(owner), "FangSu alone does not enable the Metropolis hook");
+        check(DoorLoopPatch.apply(owner), "Recognize FangSu's replacement door scan");
+        new Analyzer<>(new BasicVerifier()).analyze(owner.name, method);
+        check(method.instructions.size() == original.length, "FangSu keeps the same control flow");
+        List<String> changes = new ArrayList<>();
+        int entityReads = 0, locks = 0, updates = 0, metropolis = 0;
+        for (int i = 0; i < original.length; i++) {
+            AbstractInsnNode current = method.instructions.get(i);
+            if (current != original[i]) {
+                MethodInsnNode replacement = (MethodInsnNode) current;
+                changes.add(((MethodInsnNode) original[i]).name + "->" + replacement.name);
+                check(replacement.getOpcode() == Opcodes.INVOKESTATIC && replacement.owner.endsWith("/DoorCheckCache"),
+                        "Route only world reads to the cache");
+            }
+            if (current instanceof MethodInsnNode call) {
+                switch (call.name) {
+                    case "getBlockEntity" -> entityReads++;
+                    case "isLocked" -> locks++;
+                    case "setDoorValue" -> updates++;
+                    case "invoke" -> metropolis++;
+                }
+            }
+        }
+        check(changes.equals(List.of("getBlockState->fangsuState", "getBlockEntity->fangsuEntity")),
+                "Cache only the initial pair of reads");
+        check(entityReads == 2 && locks == 1 && updates == 2 && metropolis == 1,
+                "FangSu locks, live block entity reads, both animations and Metropolis reflection remain");
+        check(DoorLoopPatch.apply(owner), "Reapplying the FangSu patch is safe");
+    }
+
+    private static void testDoorScan() {
+        check(DoorScan.lastBlock(2, 6) == 6, "Level train door scan includes the final Y block");
+        check(DoorScan.lastBlock(-3.25, 0.75) == 0, "Negative coordinates use floor");
+        check(DoorScan.lastBlock(1, Math.nextDown(5.0)) == 4, "Door scan stops before an exact upper edge");
+        check(DoorScan.lastBlock(1, Double.POSITIVE_INFINITY) == DoorScan.BYPASS, "Invalid door bounds bypass cache");
+        Random random = new Random(819);
+        for (int i = 0; i < 20000; i++) {
+            double start = (random.nextDouble() - 0.5) * 60000000;
+            double end = start + (i % 2 == 0 ? 4 : random.nextDouble() * 12);
+            int last = DoorScan.lastBlock(start, end);
+            if (last == DoorScan.BYPASS) continue;
+            int step = (int)Math.floor(start);
+            for (double v = start; v <= end; v++) {
+                if (Math.floor(v) != step++) throw new AssertionError("Non-contiguous door scan");
+            }
+            if (last != step - 1) throw new AssertionError("Door bounds differ from MTR");
+        }
+    }
+
+    private static void testAutomaticHeads() {
+        class BlockSignalLight2Aspect1 {}
+        class BlockSignalLight2Aspect4 {}
+        class BlockSignalLight3Aspect2 {}
+        class BlockSignalLight4Aspect1 {}
+        check(SignalHead.detect(new BlockSignalLight2Aspect1()) == SignalHead.BLUE_TWO, "Blue-over-red head");
+        check(SignalHead.detect(new BlockSignalLight2Aspect4()) == SignalHead.TWO, "Red-over-green head");
+        check(SignalHead.detect(new BlockSignalLight3Aspect2()) == SignalHead.THREE, "Three lamps");
+        check(SignalHead.detect(new BlockSignalLight4Aspect1()) == SignalHead.FOUR, "Four lamps");
+        check(SignalHead.detect(null) == SignalHead.UNKNOWN && SignalHead.detect(new Object()) == SignalHead.UNKNOWN,
+                "Unknown and absent signal add-ons use fallback");
+        var old = SignalAspectConfig.createDefaultsForAspects(2, true);
+        old.greenSlots[1] = LampColor.GREEN_BLINK;
+        var newHead = SignalHead.THREE.adapt(old);
+        check(newHead.layoutAspects == 3 && newHead.greenSlots[0] == LampColor.GREEN_BLINK
+                && newHead.redSlots[2] == LampColor.RED && newHead.yellowSlots[1] == LampColor.YELLOW,
+                "Detected three-lamp layout wins over saved two-lamp settings and keeps blinking");
+        check(old.layoutAspects == 2 && old.redSlots[0] == LampColor.RED, "Editing one head leaves shared box state intact");
+        old.posOverride = true;
+        old.slotXPx[2] = 7;
+        check(SignalHead.FOUR.adapt(old).slotXPx[2] == 7, "Hand-placed MTR lamps keep custom positions");
+        check(!SignalHead.PT4.adapt(old).posOverride, "MAGIC uses its own lens positions");
+        check(SignalHead.magicType("PT4_HEAD") == SignalHead.PT4
+                && SignalHead.magicType("PT4") == SignalHead.PT4, "PT4 head and full mast");
+        check(SignalHead.magicType("NEW_MODEL") == SignalHead.UNKNOWN, "Unrecognized MAGIC model falls back");
+        for (SignalHead head : SignalHead.values()) {
+            if (head == SignalHead.UNKNOWN) continue;
+            var cfg = head.adapt(SignalAspectConfig.DEFAULT);
+            cfg.customEnabled = true;
+            var decoded = SignalAspectConfig.fromCompactString(cfg.toCompactString());
+            check(decoded.head() == head && decoded.layoutAspects == head.count, "Head persistence " + head);
+            for (SignalState state : List.of(SignalState.GREEN, SignalState.YELLOW, SignalState.RED)) {
+                var slots = decoded.getSlotsFor(state);
+                check(Arrays.stream(slots, 0, head.count).filter(color -> color != LampColor.OFF).count() == 1,
+                        "Exactly one default lens lit for " + head + " " + state);
+            }
+        }
+        check(SignalHead.PT4.magicSlot("signal_pt4_head_lamp_2", "red") == 2
+                && SignalHead.PT4.magicSlot("signal_pt4_lamp_3", "yellow") == 3, "PT4 indices");
+        check(SignalHead.DE_MAIN.magicSlot("", "white") == 3
+                && SignalHead.DE_BLOCK.magicSlot("", "white") == 2
+                && SignalHead.DE_DISTANT.magicSlot("", "white") == 0, "German white lenses");
+        check(SignalHead.DE_DISTANT.adapt(SignalAspectConfig.DEFAULT).redSlots[2] == LampColor.YELLOW,
+                "Distant signal shows caution on stop");
+        check(SignalHead.DE_BLOCK.adapt(SignalAspectConfig.DEFAULT).yellowSlots[1] == LampColor.GREEN,
+                "Block head follows native two-state mapping");
+        check(LampColor.RED_BLINK.magicTexture().equals("red") && LampColor.BLUE.magicTexture().equals("white"),
+                "Native lamp texture fallback");
     }
 
     private static void testSignalAspectConfig() throws Exception {
@@ -1325,6 +1663,21 @@ public final class RegressionChecks {
         check(!FastOcclusionMath.resolveAirOrigin(0.5, 20.5, 0.5, 0.0, 0.0, 1.0, Double.NaN, Double.NaN, Double.NaN, solidRock, resolved),
                 "Deeply buried camera reports buried (false) so callers freeze state instead of un-culling world");
 
+        FastOcclusionMath.VoxelOpaqueSampler deepRoof = (x, y, z) -> y >= 54 || z == 30;
+        opacityCache.resetCache();
+        check(FastOcclusionMath.isRailVisibleFromSolid(FastOcclusionMath.computeRailSamples(tunnelRail),
+                        0.5, 62.5, 5.5, 128, opacityCache, deepRoof),
+                "Noclip sees tunnel rails from deep inside the roof without entering tunnel air");
+        check(!FastOcclusionMath.isRailVisibleFromSolid(FastOcclusionMath.computeRailSamples(sealedRail),
+                        0.5, 55.5, 5.5, 128, null, deepRoof),
+                "A second wall occludes the next cavern after the ray reaches air");
+        check(!FastOcclusionMath.isRailVisibleFromSolid(FastOcclusionMath.computeRailSamples(tunnelRail),
+                        0.5, 62.5, 5.5, 128, null, solidRock),
+                "No first cavity means no mass un-cull of buried tracks");
+        check(!FastOcclusionMath.isRailVisible(FastOcclusionMath.computeRailSamples(tunnelRail),
+                        0.5, 57.5, 5.5, 128, null, ceilingAndSealedWall),
+                "Returning to street air restores ordinary roof occlusion");
+
         // 7. Narrow 1-block slit between pillars keeps nearby rails & long trains visible (no pillar flicker)
         Rail longStraight = Rail.newRail(new Position(0, 50, 12), Angle.E, new Position(80, 50, 12), Angle.W,
                 Rail.Shape.QUADRATIC, 0, new ObjectArrayList<>(), 80, 80, false, false, false, false, false, TransportMode.TRAIN);
@@ -1421,6 +1774,130 @@ public final class RegressionChecks {
                 "Empty floor array leaves seatMaxY unchanged");
     }
 
+    private static void testRemoteVehicleRiderFixes() throws Exception {
+        // 1. Seat base matching for remote riders
+        double floorY = 1.0;
+        double seatTopY = VehicleSeatMath.resolveSeatTopY(0.8, 1.0, 2.0, new double[]{-1.5, floorY, -10.0, 1.5, 10.0});
+        double seatBaseY = seatTopY - 0.72; // 1.4 - 0.72 = 0.68
+        check(VehicleRiderMath.matchesSeatBase(0.8, seatBaseY, 2.0, 0.8, seatBaseY, 2.0),
+                "Exact remote seat coordinates match seat base");
+        check(VehicleRiderMath.matchesSeatBase(0.85, seatBaseY + 0.02, 1.97, 0.8, seatBaseY, 2.0),
+                "Small float/serialization offset still matches remote seat base");
+        check(!VehicleRiderMath.matchesSeatBase(0.8, floorY, 2.0, 0.8, seatBaseY, 2.0),
+                "Standing passenger at floor height (0.32m above seat base) does not trigger seated pose");
+        check(!VehicleRiderMath.matchesSeatBase(0.0, seatBaseY, 2.0, 0.8, seatBaseY, 2.0),
+                "Passenger in a different seat across the aisle does not match");
+
+        // 2. Car-local tick step calculation for remote players
+        VehicleRiderMath.TickSample sample = new VehicleRiderMath.TickSample();
+        check(VehicleRiderMath.computeRemoteTickStep(sample, 0, 0.5, 2.0, false) == 0.0F,
+                "First tick initializes car-local sample without a walk spike");
+        check(VehicleRiderMath.computeRemoteTickStep(sample, 0, 0.5, 2.0, false) == 0.0F,
+                "Stationary passenger inside a moving train yields 0 walk animation speed");
+        check(VehicleRiderMath.computeRemoteTickStep(sample, 0, 0.5002, 2.0002, false) == 0.0F,
+                "Sub-millimeter noise is treated as stationary");
+        float walkStep = VehicleRiderMath.computeRemoteTickStep(sample, 0, 0.5002, 2.2002, false);
+        check(Math.abs(walkStep - 0.2F) < 1e-4F,
+                "Walking inside car yields exact car-local step distance (got " + walkStep + ")");
+        float clampedStep = VehicleRiderMath.computeRemoteTickStep(sample, 0, 0.5, 5.0, false);
+        check(Math.abs(clampedStep - (float) VehicleRiderMath.MAX_STEP_DISTANCE) < 1e-5F,
+                "Large car-local jump clamps to MAX_STEP_DISTANCE");
+        float gangwayStep = VehicleRiderMath.computeRemoteTickStep(sample, 1, 0.5, -8.0, false);
+        check(Math.abs(gangwayStep - VehicleRiderMath.GANGWAY_STEP_DISTANCE) < 1e-5F,
+                "Crossing gangway between cars produces smooth walking step instead of car-length spike");
+        check(VehicleRiderMath.computeRemoteTickStep(sample, 1, 1.0, -7.0, true) == 0.0F,
+                "Seated remote player yields 0 walk speed even while interpolating into the seat");
+        check(VehicleRiderMath.computeRemoteTickStep(sample, 1, 1.0, -7.0, false) == 0.0F,
+                "Standing back up from seat resumes from seat position without a spike");
+
+        // 3. RemotePlayerRidePatch applies cleanly across SRG, Mojmap, Intermediary, and Yarn
+        String[][] flavors = {
+                {"net/minecraft/client/player/RemotePlayer", "m_8119_", "m_8107_", "m_267651_", "m_267689_", "m_20148_", "m_20185_", "f_19854_"},
+                {"net/minecraft/client/player/RemotePlayer", "tick", "aiStep", "calculateEntityAnimation", "updateWalkAnimation", "getUUID", "getX", "xo"},
+                {"net/minecraft/class_745", "method_5773", "method_6007", "method_29242", "method_48565", "method_5667", "method_23317", "field_6014"},
+                {"net/minecraft/client/network/OtherClientPlayerEntity", "tick", "tickMovement", "updateLimbs", "updateLimbs", "getUuid", "getX", "prevX"}
+        };
+        for (String[] f : flavors) {
+            ClassNode cn = new ClassNode();
+            cn.version = Opcodes.V17;
+            cn.access = Opcodes.ACC_PUBLIC;
+            cn.name = f[0];
+            cn.superName = "java/lang/Object";
+
+            MethodNode aiStep = new MethodNode(Opcodes.ACC_PUBLIC, f[2], "()V", null, null);
+            aiStep.instructions.add(new InsnNode(Opcodes.RETURN));
+            aiStep.maxStack = 1;
+            aiStep.maxLocals = 1;
+            cn.methods.add(aiStep);
+
+            MethodNode tick = new MethodNode(Opcodes.ACC_PUBLIC, f[1], "()V", null, null);
+            tick.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            tick.instructions.add(new InsnNode(Opcodes.ICONST_0));
+            tick.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, f[0], f[3], "(Z)V", false));
+            tick.instructions.add(new InsnNode(Opcodes.RETURN));
+            tick.maxStack = 2;
+            tick.maxLocals = 1;
+            cn.methods.add(tick);
+
+            check(RemotePlayerRidePatch.apply(cn), "RemotePlayerRidePatch applies to " + f[0] + " (" + f[1] + ")");
+            check(RemotePlayerRidePatch.apply(cn), "RemotePlayerRidePatch is idempotent for " + f[0]);
+
+            boolean hasSync = false, hasWalkCall = false, hasMotionTick = false;
+            for (AbstractInsnNode insn : aiStep.instructions) {
+                if (insn instanceof FieldInsnNode fi && fi.getOpcode() == Opcodes.PUTFIELD && f[7].equals(fi.name)) {
+                    hasSync = true;
+                }
+            }
+            for (AbstractInsnNode insn : tick.instructions) {
+                if (insn instanceof MethodInsnNode mi) {
+                    if (f[4].equals(mi.name) && "(F)V".equals(mi.desc)) hasWalkCall = true;
+                    if ("com/egehew/emtra/render/VehicleRiderMotion".equals(mi.owner) && "tickRemotePlayer".equals(mi.name)) hasMotionTick = true;
+                }
+            }
+            check(hasSync, "aiStep syncs xo/yo/zo for " + f[0]);
+            check(hasWalkCall && hasMotionTick, "tick redirects walk animation via VehicleRiderMotion for " + f[0]);
+
+            // Verify bytecode stack safety with ASM BasicVerifier
+            Analyzer<org.objectweb.asm.tree.analysis.BasicValue> verifier = new Analyzer<>(new BasicVerifier());
+            verifier.analyze(cn.name, aiStep);
+            verifier.analyze(cn.name, tick);
+        }
+
+        ClassNode unrelated = new ClassNode();
+        unrelated.name = "com/example/NotRemotePlayer";
+        check(!RemotePlayerRidePatch.apply(unrelated), "RemotePlayerRidePatch ignores unrelated classes");
+
+        // 4. VehicleSeatPosePatch zeros limb swing AND ORs riding flag cleanly
+        ClassNode model = new ClassNode();
+        model.version = Opcodes.V17;
+        model.access = Opcodes.ACC_PUBLIC;
+        model.name = "net/minecraft/client/model/HumanoidModel";
+        model.superName = "java/lang/Object";
+        MethodNode setupAnim = new MethodNode(Opcodes.ACC_PUBLIC, "m_6973_", "(Ljava/lang/Object;FFFFF)V", null, null);
+        setupAnim.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        setupAnim.instructions.add(new FieldInsnNode(Opcodes.GETFIELD, model.name, "f_102609_", "Z"));
+        setupAnim.instructions.add(new InsnNode(Opcodes.POP));
+        setupAnim.instructions.add(new InsnNode(Opcodes.RETURN));
+        setupAnim.maxStack = 1;
+        setupAnim.maxLocals = 7;
+        model.methods.add(setupAnim);
+        check(VehicleSeatPosePatch.apply(model), "VehicleSeatPosePatch applies to HumanoidModel.setupAnim");
+        int isSeatedCalls = 0;
+        boolean zeroesLimbSwing = false;
+        for (AbstractInsnNode insn : setupAnim.instructions) {
+            if (insn instanceof MethodInsnNode mi && "com/egehew/emtra/render/VehicleSeats".equals(mi.owner)
+                    && "isSeatedPlayer".equals(mi.name)) {
+                isSeatedCalls++;
+            }
+            if (insn instanceof VarInsnNode vi && vi.getOpcode() == Opcodes.FSTORE && vi.var == 3) {
+                zeroesLimbSwing = true;
+            }
+        }
+        check(isSeatedCalls == 2 && zeroesLimbSwing,
+                "VehicleSeatPosePatch both zeroes limbSwingAmount and ORs riding for seated players");
+        new Analyzer<>(new BasicVerifier()).analyze(model.name, setupAnim);
+    }
+
     private static void testVehicleStopSmoothing() {
         check(VehicleStopSmoothing.computeSmoothStep(16L, 0.0, 0.25, 0.15) == 0.0,
                 "Stop smoothing stays frozen while doors are open");
@@ -1470,6 +1947,10 @@ public final class RegressionChecks {
                 "Departing vehicle near end of doorCooldown reserves exit path");
         check(!EmtraSignalNetwork.shouldReserveOnScout(true, true, 2000L, 1),
                 "Stopped vehicle with doors reopening must NOT reserve exit path");
+        check(EmtraSignalNetwork.shouldReserveOnScout(true, true, 4200L, 1, true),
+                "First automatic close command locks the exit before the next vehicle simulates");
+        check(!EmtraSignalNetwork.shouldReserveOnScout(false, true, 4200L, 1, true),
+                "Physical blockage prevents a departure reservation on the first close tick");
         check(!EmtraSignals.hasActiveSimulators(),
                 "Headless environment reports no active simulators before simulator startup");
     }

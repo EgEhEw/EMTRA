@@ -15,7 +15,7 @@ public abstract class JcmUtilCanOpenDoorsMixin {
 
 	@Inject(method = "canOpenDoors(Lorg/mtr/mapping/holder/Box;Lorg/mtr/mod/render/PositionAndRotation;)Z", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
 	private static void emtra$cacheJcmCanOpenDoorsHead(Box doorway, PositionAndRotation positionAndRotation, CallbackInfoReturnable<Boolean> cir) {
-		final int cached = DoorCheckCache.tryBegin(doorway, positionAndRotation, 0.0, true);
+		final int cached = DoorCheckCache.beginJcm(doorway, positionAndRotation);
 		if (cached >= 0) {
 			cir.setReturnValue(cached != 0);
 		}
@@ -23,6 +23,6 @@ public abstract class JcmUtilCanOpenDoorsMixin {
 
 	@Inject(method = "canOpenDoors(Lorg/mtr/mapping/holder/Box;Lorg/mtr/mod/render/PositionAndRotation;)Z", at = @At("RETURN"), require = 0, remap = false)
 	private static void emtra$cacheJcmCanOpenDoorsReturn(Box doorway, PositionAndRotation positionAndRotation, CallbackInfoReturnable<Boolean> cir) {
-		DoorCheckCache.finish(0.0, cir.getReturnValueZ());
+		DoorCheckCache.finishJcm(cir.getReturnValueZ());
 	}
 }

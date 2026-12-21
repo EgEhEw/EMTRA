@@ -1,5 +1,6 @@
 package com.egehew.emtra.signal.mc;
 
+import com.egehew.emtra.signal.SignalHead;
 import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalState;
@@ -18,7 +19,7 @@ public final class PacketOpenSignalBoxScreen extends PacketHandler {
 	private final SignalType signalType;
 	private final String modelId;
 	private final String aspectConfig;
-	private final int detectedAspects;
+	private final int headCode;
 	private final boolean openAspectDirectly;
 	private final boolean hasTarget;
 	private final boolean forward;
@@ -29,7 +30,7 @@ public final class PacketOpenSignalBoxScreen extends PacketHandler {
 		this.signalType = SignalType.fromOrdinal(receiver.readInt());
 		this.modelId = SignalModelIds.normalize(receiver.readString());
 		this.aspectConfig = SignalAspectConfig.normalize(receiver.readString());
-		this.detectedAspects = SignalAspectConfig.clampAspects(receiver.readInt());
+		this.headCode = SignalHead.fromCode(receiver.readInt()).code;
 		this.openAspectDirectly = receiver.readBoolean();
 		this.hasTarget = receiver.readBoolean();
 		this.forward = receiver.readBoolean();
@@ -41,7 +42,7 @@ public final class PacketOpenSignalBoxScreen extends PacketHandler {
 			SignalType signalType,
 			@Nullable String modelId,
 			@Nullable String aspectConfig,
-			int detectedAspects,
+			int headCode,
 			boolean openAspectDirectly,
 			boolean hasTarget,
 			boolean forward,
@@ -51,7 +52,7 @@ public final class PacketOpenSignalBoxScreen extends PacketHandler {
 		this.signalType = signalType == null ? SignalType.ENTRY_SIGNAL : signalType;
 		this.modelId = SignalModelIds.normalize(modelId);
 		this.aspectConfig = SignalAspectConfig.normalize(aspectConfig);
-		this.detectedAspects = SignalAspectConfig.clampAspects(detectedAspects);
+		this.headCode = SignalHead.fromCode(headCode).code;
 		this.openAspectDirectly = openAspectDirectly;
 		this.hasTarget = hasTarget;
 		this.forward = forward;
@@ -64,7 +65,7 @@ public final class PacketOpenSignalBoxScreen extends PacketHandler {
 		sender.writeInt(signalType.ordinal());
 		sender.writeString(modelId);
 		sender.writeString(aspectConfig);
-		sender.writeInt(detectedAspects);
+		sender.writeInt(headCode);
 		sender.writeBoolean(openAspectDirectly);
 		sender.writeBoolean(hasTarget);
 		sender.writeBoolean(forward);
@@ -80,7 +81,7 @@ public final class PacketOpenSignalBoxScreen extends PacketHandler {
 					signalType,
 					modelId,
 					aspectConfig,
-					detectedAspects,
+					headCode,
 					openAspectDirectly,
 					hasTarget,
 					forward,

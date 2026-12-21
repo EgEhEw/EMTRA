@@ -12,6 +12,7 @@ import com.egehew.emtra.signal.mc.ItemSignalLinker;
 import com.egehew.emtra.signal.mc.client.EmtraSignalModelRegistry.CustomSignalModel;
 import org.mtr.core.data.Position;
 import org.mtr.core.data.Rail;
+import org.mtr.core.data.RailMath;
 import org.mtr.core.data.TwoPositionsBase;
 import org.mtr.core.tool.Vector;
 import org.mtr.mapping.holder.BlockEntity;
@@ -31,6 +32,7 @@ import org.mtr.mapping.holder.MinecraftClient;
 import org.mtr.mapping.holder.Vector3d;
 import org.mtr.mapping.mapper.GraphicsHolder;
 import com.egehew.emtra.render.RailRenderCache;
+import com.egehew.emtra.render.RailQuadCache;
 import org.mtr.mapping.render.shader.ModShaderHandler;
 import org.mtr.mod.Items;
 import org.mtr.mod.block.BlockSignalBase;
@@ -43,7 +45,9 @@ import org.mtr.mod.render.StoredMatrixTransformations;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -295,11 +299,47 @@ public final class EmtraSignalOverlayRenderer {
 		final double span = endDist - startDist;
 		final double halfWidth = 0.16D;
 
-		if (group.atoZone) {
-			drawDashedAtoRibbon(rail, startDist, endDist, span, halfWidth, argb);
+		final boolean dashed = group.atoZone;
+		final RibbonSpan key = new RibbonSpan(rail.railMath, startDist, endDist, halfWidth, dashed);
+		final List<double[]> quads = RIBBONS.computeIfAbsent(key, ignored -> dashed
+				? buildDashes(rail, startDist, endDist, span, halfWidth)
+				: buildSolidRibbon(rail, startDist, span, halfWidth));
+		if (quads.isEmpty()) {
 			return;
 		}
+		RailQuadCache.ribbon(rail, startDist, endDist, dashed, WHITE_TEXTURE, (gh, offset) -> {
+			final double cx = offset.getXMapped(), cy = offset.getYMapped(), cz = offset.getZMapped();
+			final int light = GraphicsHolder.getDefaultLight();
+			for (int i = 0, n = quads.size(); i < n; i++) {
+				final double[] q = quads.get(i);
+				// Long rails can extend well past the overlay range. Keep the original ATO distance cutoff.
+				if (dashed && (Math.abs(q[0] - cx) > OVERLAY_MAX_DIST + 1 || Math.abs(q[1] - cy) > OVERLAY_MAX_DIST + 1
+						|| Math.abs(q[2] - cz) > OVERLAY_MAX_DIST + 1)) {
+					continue;
+				}
+				// Convert to camera-relative floats once for both windings.
+				final float x1 = (float) (q[0] - cx), y1 = (float) (q[1] - cy), z1 = (float) (q[2] - cz);
+				final float x2 = (float) (q[3] - cx), z2 = (float) (q[4] - cz);
+				final float x3 = (float) (q[5] - cx), y2 = (float) (q[6] - cy), z3 = (float) (q[7] - cz);
+				final float x4 = (float) (q[8] - cx), z4 = (float) (q[9] - cz);
+				IDrawing.drawTexture(gh, x1, y1, z1, x2, y1, z2, x3, y2, z3, x4, y2, z4,
+						0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, light);
+				IDrawing.drawTexture(gh, x2, y1, z2, x1, y1, z1, x4, y2, z4, x3, y2, z3,
+						0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, light);
+			}
+		});
+	}
 
+	// Geometry only. The aspect and flashing colour still come from the live group every frame.
+	private record RibbonSpan(RailMath curve, double start, double end, double halfWidth, boolean dashed) {}
+	private static final Map<RibbonSpan, List<double[]>> RIBBONS = new LinkedHashMap<>(128, 0.75F, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<RibbonSpan, List<double[]>> eldest) {
+			return size() > 256;
+		}
+	};
+
+	private static List<double[]> buildSolidRibbon(Rail rail, double startDist, double span, double halfWidth) {
 		final int steps = Math.max(1, (int) Math.ceil(span / 1.5D));
 
 		final double[] xs = new double[steps + 1];
@@ -330,33 +370,19 @@ public final class EmtraSignalOverlayRenderer {
 			}
 		}
 
-		MainRenderer.scheduleRender(WHITE_TEXTURE, false, QueuedRenderLayer.LIGHT, (gh, offset) -> {
-			for (int i = 0; i < steps; i++) {
-				final double x1 = xs[i] - rxs[i];
-				final double z1 = zs[i] - rzs[i];
-				final double x2 = xs[i] + rxs[i];
-				final double z2 = zs[i] + rzs[i];
-				final double x3 = xs[i + 1] + rxs[i + 1];
-				final double z3 = zs[i + 1] + rzs[i + 1];
-				final double x4 = xs[i + 1] - rxs[i + 1];
-				final double z4 = zs[i + 1] - rzs[i + 1];
-				final double y1 = ys[i];
-				final double y2 = ys[i + 1];
-				IDrawing.drawTexture(gh,
-						x1, y1, z1, x2, y1, z2, x3, y2, z3, x4, y2, z4,
-						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
-				IDrawing.drawTexture(gh,
-						x2, y1, z2, x1, y1, z1, x4, y2, z4, x3, y2, z3,
-						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
-			}
-		});
+		final List<double[]> quads = new ArrayList<>(steps);
+		for (int i = 0; i < steps; i++) {
+			quads.add(new double[]{
+					xs[i] - rxs[i], ys[i], zs[i] - rzs[i],
+					xs[i] + rxs[i], zs[i] + rzs[i],
+					xs[i+1] + rxs[i+1], ys[i+1], zs[i+1] + rzs[i+1],
+					xs[i+1] - rxs[i+1], zs[i+1] - rzs[i+1]
+			});
+		}
+		return quads;
 	}
 
-	/**
-	 * Renders ATO (moving-block) corridors as a crisp dashed/notched ribbon so they are immediately
-	 * distinguishable from solid fixed-block signal groups even when a nearby block shares a blue/cyan hue.
-	 */
-	private static void drawDashedAtoRibbon(Rail rail, double startDist, double endDist, double span, double halfWidth, int argb) {
+	private static List<double[]> buildDashes(Rail rail, double startDist, double endDist, double span, double halfWidth) {
 		final List<double[]> dashes = new ArrayList<>();
 		if (span <= ATO_DASH_LEN) {
 			appendDashQuad(rail, startDist, endDist, halfWidth, dashes);
@@ -373,21 +399,7 @@ public final class EmtraSignalOverlayRenderer {
 				appendDashQuad(rail, startDist, endDist, halfWidth, dashes);
 			}
 		}
-		if (dashes.isEmpty()) {
-			return;
-		}
-		MainRenderer.scheduleRender(WHITE_TEXTURE, false, QueuedRenderLayer.LIGHT, (gh, offset) -> {
-			for (int i = 0, n = dashes.size(); i < n; i++) {
-				final double[] q = dashes.get(i);
-				// q = [x1, y1, z1, x2, z2, x3, y2, z3, x4, z4]
-				IDrawing.drawTexture(gh,
-						q[0], q[1], q[2], q[3], q[1], q[4], q[5], q[6], q[7], q[8], q[6], q[9],
-						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
-				IDrawing.drawTexture(gh,
-						q[3], q[1], q[4], q[0], q[1], q[2], q[8], q[6], q[9], q[5], q[6], q[7],
-						offset, 0.0F, 0.0F, 1.0F, 1.0F, Direction.UP, argb, GraphicsHolder.getDefaultLight());
-			}
-		});
+		return dashes;
 	}
 
 	private static void appendDashQuad(Rail rail, double s, double e, double halfWidth, List<double[]> out) {

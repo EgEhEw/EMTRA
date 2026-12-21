@@ -2,7 +2,6 @@ package com.egehew.emtra.render;
 
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
-import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FrameNode;
 import org.objectweb.asm.tree.InsnList;
@@ -41,7 +40,7 @@ public final class JcmCulledSoundPatch {
 			if (!method.name.endsWith(JCM_CALLBACK_SUFFIX) || !method.desc.endsWith(")V")) {
 				continue;
 			}
-			if (!JCM_MIXIN.equals(getMixinOwner(method))) {
+			if (!JCM_MIXIN.equals(MixinOrigin.of(method))) {
 				continue;
 			}
 			if (alreadyPatched(method)) {
@@ -71,21 +70,5 @@ public final class JcmCulledSoundPatch {
 			}
 		}
 		return false;
-	}
-
-	private static String getMixinOwner(MethodNode method) {
-		if (method.visibleAnnotations != null) {
-			for (final AnnotationNode annotation : method.visibleAnnotations) {
-				if ("Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;".equals(annotation.desc)
-						&& annotation.values != null) {
-					for (int i = 0; i + 1 < annotation.values.size(); i += 2) {
-						if ("mixin".equals(annotation.values.get(i))) {
-							return String.valueOf(annotation.values.get(i + 1));
-						}
-					}
-				}
-			}
-		}
-		return "";
 	}
 }

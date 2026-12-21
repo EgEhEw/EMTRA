@@ -7,7 +7,9 @@ import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--mtr-jar', type=Path)
+parser.add_argument('--libraries', type=Path, help='Optional launcher libraries directory for offline dependencies')
 parser.add_argument('--magic-jar', type=Path, help='Optional MAGIC jar for compatibility bytecode checks')
+parser.add_argument('--fangsu-jar', type=Path, help='Optional FangSu jar for the replacement door scan checks')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 cache = Path.home() / '.gradle/caches/modules-2/files-2.1'
@@ -16,6 +18,12 @@ cache = Path.home() / '.gradle/caches/modules-2/files-2.1'
 def cached(group, artifact, version):
     jars = sorted((cache / group / artifact / version).glob('*/*.jar'))
     jars = [p for p in jars if not p.name.endswith(('-sources.jar', '-javadoc.jar'))]
+    if not jars and args.libraries:
+        directory = args.libraries / group.replace('.', '/') / artifact
+        for candidate in ([version, '9.9.1'] if group == 'org.ow2.asm' else [version]):
+            jar = directory / candidate / f'{artifact}-{candidate}.jar'
+            if jar.is_file():
+                return jar.resolve()
     if not jars:
         raise SystemExit(f'Missing cached dependency: {group}:{artifact}:{version}')
     return jars[0]
@@ -33,11 +41,17 @@ sources = [p for package in ['compat', 'data', 'duck', 'mixin', 'signal'] for p 
            if p.name not in excluded_mixins]
 sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java',
             source_root / 'render/JcmCulledSoundPatch.java', source_root / 'render/JcmPidsCache.java',
+            source_root / 'render/RolledQuadCache.java', source_root / 'render/DoorLoopPatch.java', source_root / 'render/MetropolisDoorPatch.java',
+            source_root / 'render/MixinOrigin.java', source_root / 'render/PassengerStopsPatch.java', source_root / 'render/PassengerStops.java', source_root / 'render/EmtraClientConfig.java',
+            source_root / 'render/DoorScan.java', source_root / 'render/JcmClockFormat.java', source_root / 'render/RailQuadBuffer.java',
             source_root / 'render/SparseOcclusionCache.java', source_root / 'render/FastOcclusionMath.java',
-            source_root / 'render/VehicleSeatMath.java', source_root / 'render/VehicleStopSmoothing.java']
+            source_root / 'render/VehicleSeatMath.java', source_root / 'render/VehicleRiderMath.java',
+            source_root / 'render/VehicleSeatPosePatch.java', source_root / 'render/RemotePlayerRidePatch.java',
+            source_root / 'render/VehicleStopSmoothing.java']
 with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
-    classpath = ':'.join(map(str, jars))
+    classpath = ':'.join(str(jar.resolve()) for jar in jars)
     subprocess.run(['javac', '-proc:none', '--release', '17', '-cp', classpath, '-d', directory,
                     *map(str, sources), str(root / 'tests/RegressionChecks.java')], check=True)
     subprocess.run(['java', '-cp', directory + ':' + classpath, 'RegressionChecks',
-                    *([str(args.magic_jar.resolve())] if args.magic_jar else [])], cwd=directory, check=True)
+                    str(args.magic_jar.resolve()) if args.magic_jar else '',
+                    *([str(args.fangsu_jar.resolve())] if args.fangsu_jar else [])], cwd=directory, check=True)

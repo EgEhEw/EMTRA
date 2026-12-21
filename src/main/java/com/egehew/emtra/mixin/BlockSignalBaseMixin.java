@@ -1,5 +1,6 @@
 package com.egehew.emtra.mixin;
 
+import com.egehew.emtra.signal.mc.LinkedSignalHeads;
 import com.egehew.emtra.duck.IMtrSignalLink;
 import org.mtr.mapping.holder.CompoundTag;
 import org.mtr.mod.block.BlockSignalBase;
@@ -35,12 +36,14 @@ public abstract class BlockSignalBaseMixin implements IMtrSignalLink {
 		} else {
 			emtra$linkedBox1 = blockPosLong;
 		}
+		LinkedSignalHeads.update(this);
 	}
 
 	@Inject(method = "readCompoundTag", at = @At("TAIL"))
 	private void emtra$readLinkedBoxes(CompoundTag compoundTag, CallbackInfo ci) {
 		emtra$linkedBox1 = compoundTag.contains(EMTRA_KEY_BOX_1) ? compoundTag.getLong(EMTRA_KEY_BOX_1) : IMtrSignalLink.NO_LINK;
 		emtra$linkedBox2 = compoundTag.contains(EMTRA_KEY_BOX_2) ? compoundTag.getLong(EMTRA_KEY_BOX_2) : IMtrSignalLink.NO_LINK;
+		LinkedSignalHeads.update(this);
 	}
 
 	@Inject(method = "writeCompoundTag", at = @At("TAIL"))

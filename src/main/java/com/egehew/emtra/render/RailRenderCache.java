@@ -148,7 +148,7 @@ public final class RailRenderCache {
 	}
 
 	/** All cached instances of one rail in one render layer, replayed by a single scheduled closure. */
-	private static final class Batch {
+	private static final class Batch implements BiConsumer<GraphicsHolder, Vector3d> {
 		final QueuedRenderLayer layer;
 		final List<Instance> instances = new ArrayList<>();
 		/** Bounds of the instances' world positions, for whole-batch visibility. */
@@ -166,6 +166,11 @@ public final class RailRenderCache {
 
 		Batch(QueuedRenderLayer layer) {
 			this.layer = layer;
+		}
+
+		@Override
+		public void accept(GraphicsHolder graphics, Vector3d offset) {
+			replay(this, graphics, offset);
 		}
 
 		void finish() {
@@ -282,7 +287,7 @@ public final class RailRenderCache {
 	}
 
 	private static final Map<Rail, Entry> CACHE = new IdentityHashMap<>();
-	private static final Matrix4f SAVED = new Matrix4f();
+	private static final Matrix4f TRANSLATED = new Matrix4f();
 
 
 	private static Capture scheduling;
@@ -319,7 +324,7 @@ public final class RailRenderCache {
 		scheduling = null;
 		segmentWorld = null;
 		segmentPos = null;
-		if (!EmtraClientConfig.RENDER_RAIL_CACHE || rail == null || !normalState) {
+		if (!EmtraClientConfig.RENDER_OPTIMIZATIONS || rail == null || !normalState) {
 			return false;
 		}
 		final long now = now();
@@ -355,7 +360,7 @@ public final class RailRenderCache {
 		}
 		if (entry.batches != null && now < entry.nextCapture) {
 			for (final Batch batch : entry.batches) {
-				MainRenderer.scheduleRender(batch.layer, (graphicsHolder, offset) -> replay(batch, graphicsHolder, offset));
+				MainRenderer.scheduleRender(batch.layer, batch);
 			}
 			statCached++;
 			return true;
@@ -561,7 +566,8 @@ public final class RailRenderCache {
 		}
 		batch.hidden = false;
 		final boolean dirty = !refreshAll && batch.dirtyCount > 0;
-		SAVED.set(pose);
+		// Adjacent segments usually share a capture origin, including on long curved rails.
+		double lastX = Double.NaN, lastY = Double.NaN, lastZ = Double.NaN;
 		final double ox = offset.getXMapped(), oy = offset.getYMapped(), oz = offset.getZMapped();
 		final List<Instance> instances = batch.instances;
 		final boolean shadow = isShadowPass();
@@ -576,7 +582,13 @@ public final class RailRenderCache {
 					instance.refreshLight();
 				}
 				final VertexAttributeState state = instance.stateFor(shadow);
-				state.matrix4f.data.set(SAVED).translate((float) (instance.offsetX - ox), (float) (instance.offsetY - oy), (float) (instance.offsetZ - oz)).mul(instance.matrix);
+				if (instance.offsetX != lastX || instance.offsetY != lastY || instance.offsetZ != lastZ) {
+					lastX = instance.offsetX;
+					lastY = instance.offsetY;
+					lastZ = instance.offsetZ;
+					pose.translate((float) (lastX - ox), (float) (lastY - oy), (float) (lastZ - oz), TRANSLATED);
+				}
+				TRANSLATED.mul(instance.matrix, state.matrix4f.data);
 				final BatchManager batchManager = ((OptimizedRendererAccessor) (Object) instance.renderer).emtra$batchManager();
 				final List<VertexArray> parts = ((OptimizedModelAccessor) (Object) instance.model).emtra$uploadedParts();
 				for (int j = 0, pn = parts.size(); j < pn; j++) {
@@ -623,11 +635,11 @@ public final class RailRenderCache {
 	/** Same filter as RenderRails.renderWithinRenderDistance: horizontal render distance, and in front of the camera beyond 32 blocks. */
 	private static boolean visible(Instance instance) {
 		final double dx = instance.worldX - camX, dz = instance.worldZ - camZ;
-		final double horizontal = Math.sqrt(dx * dx + dz * dz);
-		if (horizontal > renderDistance) {
+		final double horizontalSquared = dx * dx + dz * dz;
+		if (horizontalSquared > (double) renderDistance * renderDistance) {
 			return false;
 		}
-		if (horizontal < 32) {
+		if (horizontalSquared < 32 * 32) {
 			return true;
 		}
 		final double dy = instance.worldY - camY;

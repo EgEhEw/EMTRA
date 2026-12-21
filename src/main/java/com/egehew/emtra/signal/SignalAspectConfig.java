@@ -58,6 +58,16 @@ public final class SignalAspectConfig {
 			this.langKey = langKey;
 		}
 
+		/** MAGIC provides four lamp textures. Imported blue lamps use white on these models. */
+		public String magicTexture() {
+			return switch (this) {
+				case RED, RED_BLINK -> "red";
+				case GREEN, GREEN_BLINK -> "green";
+				case YELLOW, YELLOW_BLINK -> "yellow";
+				default -> "white";
+			};
+		}
+
 		public LampColor next() {
 			final LampColor[] all = values();
 			return all[(ordinal() + 1) % all.length];
@@ -94,6 +104,12 @@ public final class SignalAspectConfig {
 
 	public boolean customEnabled = false;
 	public int layoutAspects = 3;
+	int headCode;
+
+	public SignalHead head() {
+		SignalHead saved = SignalHead.fromCode(headCode);
+		return saved.count == layoutAspects ? saved : SignalHead.fromCode(clampAspects(layoutAspects));
+	}
 	public final LampColor[] greenSlots = new LampColor[MAX_SLOTS];
 	public final LampColor[] yellowSlots = new LampColor[MAX_SLOTS];
 	public final LampColor[] redSlots = new LampColor[MAX_SLOTS];
@@ -220,6 +236,7 @@ public final class SignalAspectConfig {
 		final SignalAspectConfig out = new SignalAspectConfig();
 		out.customEnabled = this.customEnabled;
 		out.layoutAspects = this.layoutAspects;
+		out.headCode = this.headCode;
 		System.arraycopy(this.greenSlots, 0, out.greenSlots, 0, MAX_SLOTS);
 		System.arraycopy(this.yellowSlots, 0, out.yellowSlots, 0, MAX_SLOTS);
 		System.arraycopy(this.redSlots, 0, out.redSlots, 0, MAX_SLOTS);
@@ -237,6 +254,7 @@ public final class SignalAspectConfig {
 		}
 		final StringBuilder sb = new StringBuilder(96);
 		sb.append("v1|A:").append(clampAspects(layoutAspects));
+		if (head().code != layoutAspects) sb.append("|H:").append(head().code);
 		sb.append("|G:");
 		appendSlots(sb, greenSlots);
 		sb.append("|Y:");
@@ -280,6 +298,9 @@ public final class SignalAspectConfig {
 				case "A":
 					cfg.layoutAspects = clampAspects(parseInt(val, 3));
 					cfg.resetPositionsForAspects(cfg.layoutAspects);
+					break;
+				case "H":
+					cfg.headCode = SignalHead.fromCode(parseInt(val, 0)).code;
 					break;
 				case "G":
 					parseSlots(val, cfg.greenSlots);

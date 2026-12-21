@@ -5,4 +5,5 @@ public interface ISignalVehicleExtraData {
 	int emtra$sigGetRepeatIndex1();
 	int emtra$sigGetRepeatIndex2();
 	double emtra$sigGetTotalDistance();
+	boolean emtra$sigDoorOverride();
 }

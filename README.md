@@ -24,6 +24,12 @@ Without MAGIC, EMTRA uses its own menu and saved selections.
 
 MAGIC's flexible timetables work with either provider. With EMTRA selected, a train scheduled to skip a platform can divert around an occupied platform and continue through the alternative with its original dwell time. Other inserted stops also retain the service's timetable. The compatibility bridge supports MAGIC 1.5.1 and 1.6.0.
 
+## Signal lights
+
+With Create-style signaling enabled, use the MTR brush on a linked or mounted signal to edit its lamps. EMTRA detects the clicked model. The box editor uses the first mounted head or the closest loaded linked head. The saved settings belong to the box and adapt to the lamp count of each connected head.
+
+MTR two-, three- and four-lamp heads are supported. With MAGIC 1.6.1 installed, PT4, PT4 Head, DE Main, DE Block and DE Distant use their native lamp meshes. These meshes have fixed positions and red, green, yellow and white textures. Imported blue settings use white on MAGIC heads.
+
 ## Train fixes and sound
 
 Always active on the client:
@@ -36,6 +42,7 @@ Always active on the client:
 - With Sound Physics Remastered, the direct and reverb filters of moving sounds glide to each re-evaluated value over about 0.12 s instead of stepping, which clicked where the result varies (walls, tunnels, platforms).
 - Vehicles advance by the exact frame time. MTR rounds each frame down to whole milliseconds and catches up with a one-tick jump once the lost time reaches a tick, which made trains visibly stutter at high frame rates. MTR's frame timing is adjusted without being cancelled, so other mods' hooks on it keep running (in 1.2.6 this stopped JCM's script clock: `Timing.delta`, `RateLimit` and everything built on them, such as pantographs searching for the catenary).
 - Small rotations near a half turn are drawn exactly. Minecraft's rotation math snaps them to steps there, so the suspension pitch of a car on level track jumped between 0° and 0.04°.
+- Multiplayer passengers inside moving vehicles animate from car-local movement instead of world-space train speed, render with the client's live `tickDelta` for smooth head/body/limb interpolation, and display the vanilla seated pose (with still arms) for both local and remote riders sitting in vehicle seats.
 
 ## Client options
 
@@ -43,19 +50,26 @@ Always active on the client:
 
 Rendering
 
-- `renderInstancing` (default `true`): draws repeated MTR model parts that share a mesh, such as 3D rail segments, with one GPU-instanced draw call instead of one call per part. Translucent parts, GL4ES and setups without MTR's custom shader keep MTR's own path; any error disables the feature for the session.
-- `renderRailCache` (default `true`): records the rail model placements MTR computes for each 3D rail and reuses them on later frames instead of recomputing rail curves every frame. Visibility is decided per rail where possible (only partly visible rails check their segments one by one), and only the segments in a section whose light changed re-read it, as soon as it changes. Rails are re-recorded every few seconds; flat textured rails are not cached.
-- `renderCatenaryCache` (default `true`): for MSD (MTR Station Decoration) rigid catenary, captures the quads MSD draws once and keeps them as MTR optimized models on the GPU instead of rebuilding them vertex by vertex every frame. Light follows changes immediately and catenaries are re-captured every few seconds; nothing happens when MSD is not installed. Only MSD's own drawing goes through the cache: scripts and other mods that read rigid catenary geometry through MSD (for example JCM pantograph scripts) still receive the real segments.
+- **Use EMTRA optimizations** (`renderOptimizations`, on by default) controls model instancing, rail and MSD catenary caches, repeated door checks, FangSu rolled rail scans and JCM PIDS text optimizations. The first run migrates the three old switches. If any was explicitly off, the combined switch starts off. MTR is the only required add-on dependency. EMTRA uses MSD, JCM, FangSu and Metropolis integrations when available.
+- Door scans reuse the same block bounds for up to one client tick. Platform screen doors still receive each animation value, including zero when closing. For a recognized Metropolis return hook, EMTRA reuses scans that found no platform and passes the original door result directly. Scans that found a platform still run each time. With Metropolis absent or an unknown hook, this optimization stays inactive. When FangSu replaces the MTR scan, EMTRA only caches block reads at positions without block entities. FangSu still evaluates locks and updates the door animation on every call.
+- Rail lighting and speed colors update independently of cached geometry. Instanced draws retain MTR's fallback for translucent models and unsupported shader configurations.
 - `subdivideModels` (default `true`): splits MTR model faces along a one-block grid when a model is built, without changing how it looks. Shader packs bend the shadow map around the player per vertex, so a roof drawn as one 14-block face bent in the shadow map and shadowed itself up close. The split takes milliseconds per model and roughly triples the triangle count. Changes apply after a resource reload (F3+T).
-- `renderStats` (default `false`): logs model, draw call, rail cache, catenary cache, lift model cache and sound filter counts every 10 seconds.
 - Advanced SWAY (`advancedSway`, off on new installations) replaces MTR's vehicle oscillation and locks its sway slider until Advanced SWAY is turned off. Horizontal and vertical sway follow speed. Coaches sharing a Jacobs bogie move together at the joint and can sway independently at their outer ends. Trains also pitch toward the direction of travel under braking and settle after a full stop.
 - `advancedSwayHorizontal`, `advancedSwayVertical`, and `advancedSwayBrakePitch` control each effect from 0% to 200%. At 100%, brake pitch is capped at 0.05°. Upgrading from `vehicleSway` and `trainStopSettle` preserves which effects were enabled.
 
 Lift models are always reused: MTR builds a new lift model for every lift on every frame (also when FangSu replaces the model); EMTRA keeps one model per lift size instead. Start the game with `-Demtra.liftModelCache=false` to turn this off.
 
-PIDS text uses Minecraft's world rendering buffers and keeps MTR's arrival refresh timing. Railway signs and station names can draw past the block entity render range when their chunks are loaded. Distant railway signs use separate depths for their background and lettering to prevent flickering.
+PIDS text uses Minecraft's world rendering buffers and keeps MTR's arrival refresh timing. JCM can reuse font identifiers, language variants and arrival labels while the displayed value and language stay the same. Railway signs and station names can draw past the block entity render range when their chunks are loaded. Distant railway signs use separate depths for their background and lettering to prevent flickering.
 
-Sound
+### Debugging
+
+The Debugging tab groups three independent switches. All default to off.
+
+- `renderStats` writes model, rail, catenary, lift and sound filter counts to the game log every ten seconds. For opaque model batches it lists the top three fallback textures with counts for single meshes and unsupported instance layouts.
+- `soundDebug` writes train sound details to `logs/emtra-sound.log`.
+- `swayDebug` writes movement and camera details to `logs/emtra-sway.log` while riding.
+
+### Sound
 
 - `trainMuffle` (default `false`, experimental): while riding a train, exterior sounds and the train's own motor, run, `airhigh` and `airzero` sounds get the full cabin filter. The riding train's other sounds get 15% of that effect. The filter fades in and out when boarding and alighting and follows the doors as they open and close.
 - `trainMuffleVolume` (default `55`) and `trainMuffleTreble` (default `10`): volume and high frequencies left at full muffle, in percent.

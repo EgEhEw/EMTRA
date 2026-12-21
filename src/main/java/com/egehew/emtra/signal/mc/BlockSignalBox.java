@@ -1,5 +1,6 @@
 package com.egehew.emtra.signal.mc;
 
+import com.egehew.emtra.signal.SignalHead;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
 import com.egehew.emtra.signal.SignalAspectConfig;
@@ -113,7 +114,7 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			World world,
 			BlockPos boxPos,
 			PlayerEntity player,
-			int detectedAspectsHint,
+			int headHint,
 			boolean openAspectDirectly
 	) {
 		if (world.isClient()) {
@@ -124,9 +125,10 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 			return ActionResult.PASS;
 		}
 		final BlockEntity be = (BlockEntity) rawBe.data;
-		final int aspects = (detectedAspectsHint >= 2 && detectedAspectsHint <= 4)
-				? detectedAspectsHint
-				: detectMountedAspects(world, boxPos);
+		SignalHead head = SignalHead.fromCode(headHint);
+		if (head == SignalHead.UNKNOWN) head = detectMountedHead(world, boxPos);
+		if (head == SignalHead.UNKNOWN) head = LinkedSignalHeads.nearest(world, boxPos);
+		if (head == SignalHead.UNKNOWN) head = be.getParsedAspectConfig().head();
 		EmtraRegistry.REGISTRY.sendPacketToClient(
 				ServerPlayerEntity.cast(player),
 				new PacketOpenSignalBoxScreen(
@@ -134,7 +136,7 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 						be.getSignalType(),
 						be.getTrackModelId(),
 						be.getAspectConfig(),
-						aspects,
+						head.code,
 						openAspectDirectly,
 						be.hasTarget(),
 						be.isForward(),
@@ -144,38 +146,14 @@ public final class BlockSignalBox extends BlockExtension implements DirectionHel
 		return ActionResult.SUCCESS;
 	}
 
-	/** Detects 2, 3, or 4 aspects from an MTR signal light block class name, or 0 for non-lamp blocks. */
-	public static int detectAspectsOfBlock(@Nullable Object block) {
-		if (block == null) {
-			return 0;
-		}
-		final String name = block.getClass().getSimpleName();
-		if (name.contains("2Aspect")) {
-			return 2;
-		}
-		if (name.contains("3Aspect")) {
-			return 3;
-		}
-		if (name.contains("4Aspect")) {
-			return 4;
-		}
-		return 0;
-	}
-
-	/** Scans directly above a Signal Box (through signal poles/stacked heads) to auto-detect mounted lamp aspects. */
-	public static int detectMountedAspects(World world, BlockPos boxPos) {
+	private static SignalHead detectMountedHead(World world, BlockPos boxPos) {
 		for (int dy = 1; dy <= 8; dy++) {
-			final BlockPos above = boxPos.up(dy);
-			final Object aboveBlock = world.getBlockState(above).getBlock().data;
-			final int detected = detectAspectsOfBlock(aboveBlock);
-			if (detected >= 2) {
-				return detected;
-			}
-			if (!(aboveBlock instanceof BlockSignalBase) && !isPoleBlock(aboveBlock)) {
-				break;
-			}
+			final Object block = world.getBlockState(boxPos.up(dy)).getBlock().data;
+			final SignalHead head = SignalHead.detect(block);
+			if (head != SignalHead.UNKNOWN) return head;
+			if (!(block instanceof BlockSignalBase) && !isPoleBlock(block)) break;
 		}
-		return 3;
+		return SignalHead.UNKNOWN;
 	}
 
 	public static boolean isPoleBlock(@Nullable Object block) {

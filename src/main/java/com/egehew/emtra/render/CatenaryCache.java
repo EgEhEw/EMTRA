@@ -234,7 +234,7 @@ public final class CatenaryCache {
 		}
 		scheduling = null;
 		segmentKnown = false;
-		if (!EmtraClientConfig.RENDER_CATENARY_CACHE || broken || !RenderSystem.isOnRenderThread() || !OptimizedRenderer.hasOptimizedRendering()) {
+		if (!EmtraClientConfig.RENDER_OPTIMIZATIONS || broken || !RenderSystem.isOnRenderThread() || !OptimizedRenderer.hasOptimizedRendering()) {
 			return false;
 		}
 		refreshFrameBudget();
@@ -401,13 +401,27 @@ public final class CatenaryCache {
 
 	// ---- models ----
 
+	static VertexAttributeMapping modelMapping() throws ReflectiveOperationException {
+		if (mapping == null) {
+			final Field field = OptimizedModel.class.getDeclaredField("DEFAULT_MAPPING");
+			field.setAccessible(true);
+			mapping = (VertexAttributeMapping) field.get(null);
+		}
+		return mapping;
+	}
+
+	static OptimizedRenderer modelRenderer() throws ReflectiveOperationException {
+		if (renderer == null) {
+			final Field field = CustomResourceLoader.OPTIMIZED_RENDERER_WRAPPER.getClass().getDeclaredField("optimizedRenderer");
+			field.setAccessible(true);
+			renderer = (OptimizedRenderer) field.get(CustomResourceLoader.OPTIMIZED_RENDERER_WRAPPER);
+		}
+		return renderer;
+	}
+
 	private static boolean build(Entry entry, Capture capture, long now, int[] precomputedLights) {
 		try {
-			if (mapping == null) {
-				final Field field = OptimizedModel.class.getDeclaredField("DEFAULT_MAPPING");
-				field.setAccessible(true);
-				mapping = (VertexAttributeMapping) field.get(null);
-			}
+			modelMapping();
 			final int[] lights = precomputedLights != null ? precomputedLights : filteredLights(entry, capture, now);
 			final double[] first = capture.quads.get(0);
 			final double originX = Math.floor(first[0]), originY = Math.floor(first[1]), originZ = Math.floor(first[2]);
@@ -467,7 +481,7 @@ public final class CatenaryCache {
 		}
 	}
 
-	private static Vertex vertex(double x, double y, double z, float u, float v, float nx, float ny, float nz) {
+	static Vertex vertex(double x, double y, double z, float u, float v, float nx, float ny, float nz) {
 		final Vertex vertex = new Vertex();
 		vertex.position = new Vector3f((float) x, (float) y, (float) z);
 		vertex.normal = new Vector3f(nx, ny, nz);
@@ -485,11 +499,7 @@ public final class CatenaryCache {
 			return;
 		}
 		try {
-			if (renderer == null) {
-				final Field field = CustomResourceLoader.OPTIMIZED_RENDERER_WRAPPER.getClass().getDeclaredField("optimizedRenderer");
-				field.setAccessible(true);
-				renderer = (OptimizedRenderer) field.get(CustomResourceLoader.OPTIMIZED_RENDERER_WRAPPER);
-			}
+			modelRenderer();
 			SAVED.set(pose);
 			pose.translate((float) (entry.originX - offset.getXMapped()), (float) (entry.originY - offset.getYMapped()), (float) (entry.originZ - offset.getZMapped()));
 			for (int i = 0; i < entry.models.size(); i++) {
@@ -639,7 +649,7 @@ public final class CatenaryCache {
 	 * Whether a GlStateTracker capture is active. Reads MTR's private flag: assertProtected() would log a full
 	 * stack trace through MTR's logger every time it fails, so it must not be used as a probe.
 	 */
-	private static boolean GlStateTracker_isCaptured() {
+	static boolean GlStateTracker_isCaptured() {
 		if (STATE_PROTECTED != null) {
 			try {
 				return STATE_PROTECTED.getBoolean(null);

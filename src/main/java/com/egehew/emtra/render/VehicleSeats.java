@@ -1,5 +1,6 @@
 package com.egehew.emtra.render;
 
+import org.mtr.core.data.VehicleRidingEntity;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectBooleanImmutablePair;
 import org.mtr.mapping.holder.Box;
@@ -8,17 +9,33 @@ import org.mtr.mapping.holder.ClientWorld;
 import org.mtr.mapping.holder.HitResult;
 import org.mtr.mapping.holder.HitResultType;
 import org.mtr.mapping.holder.MinecraftClient;
+import org.mtr.mapping.holder.PlayerEntity;
 import org.mtr.mapping.holder.Vector3d;
 import org.mtr.mod.client.VehicleRidingMovement;
 import org.mtr.mod.data.VehicleExtension;
 import org.mtr.mod.render.PositionAndRotation;
 import org.mtr.mod.resource.PartCondition;
 import org.mtr.mod.resource.VehicleResource;
+import org.mtr.mod.resource.VehicleResourceCache;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 public final class VehicleSeats {
 
 	private static final double REACH = 2.75;
 	private static final double PLAYER_HIP_HEIGHT = 0.72;
+	private static final Map<UUID, Object> remoteSeatedByUuid = new HashMap<>();
+	private static final Set<Object> remoteSeatedPlayers = Collections.newSetFromMap(new IdentityHashMap<>());
+	private static final List<VehicleRidingEntity> scratchRemoteRiders = new ArrayList<>();
+	private static Object lastRemoteWorld;
 	private static Object seatedPlayer;
 	private static Car clickTarget;
 	private static SeatClick pendingClick;
@@ -66,11 +83,108 @@ public final class VehicleSeats {
 	}
 
 	public static boolean isSeatedPlayer(Object player) {
-		return seatedPlayer != null && seatedPlayer == player;
+		if (player == null) return false;
+		return player == seatedPlayer || (!remoteSeatedPlayers.isEmpty() && remoteSeatedPlayers.contains(player));
 	}
 
 	public static void setSeatedPlayer(ClientPlayerEntity player) {
 		seatedPlayer = player == null ? null : player.data;
+	}
+
+	/**
+	 * Detects remote passengers positioned on an EMTRA seat in this car so they render
+	 * with the sitting pose instead of standing/running lowered into the cushion.
+	 */
+	public static void updateRemoteSeatedPlayers(VehicleExtension vehicle, VehicleResource resource,
+			boolean fromPackCreator, int carIndex, ClientPlayerEntity localPlayer, ClientWorld world) {
+		if (vehicle == null || resource == null || localPlayer == null || world == null) return;
+		if (lastRemoteWorld != world.data) {
+			remoteSeatedByUuid.clear();
+			remoteSeatedPlayers.clear();
+			lastRemoteWorld = world.data;
+		}
+		UUID localUuid = localPlayer.getUuid();
+		scratchRemoteRiders.clear();
+		vehicle.vehicleExtraData.iterateRidingEntities(rider -> {
+			if (rider.getRidingCar() != carIndex || localUuid.equals(rider.uuid)) return;
+			if (rider.getIsOnGangway()) {
+				setRemoteSeated(rider.uuid, null, false);
+				return;
+			}
+			scratchRemoteRiders.add(rider);
+		});
+		if (scratchRemoteRiders.isEmpty()) return;
+
+		int totalCars = vehicle.vehicleExtraData.immutableVehicleCars.size();
+		VehicleResourceCache cache = resource.getCachedVehicleResource(carIndex, totalCars, false);
+		double[] floorBoxes = extractFloorBoxes(cache == null ? null : cache.floors);
+		int riderCount = scratchRemoteRiders.size();
+		boolean[] matched = new boolean[riderCount];
+		try {
+			resource.iterateModels(carIndex, totalCars, (index, model) ->
+					model.modelProperties.iterateParts(part -> {
+						if (!((Object) part instanceof VehicleSeatPart seats)
+								|| !VehicleResource.matchesCondition(vehicle, seats.emtra$seatCondition(), fromPackCreator)) {
+							return;
+						}
+						for (Box box : seats.emtra$seatBoxes()) {
+							Vector3d center = box.getCenter();
+							double seatTopY = VehicleSeatMath.resolveSeatTopY(
+									center.getXMapped(), box.getMaxYMapped(), center.getZMapped(), floorBoxes);
+							double baseX = center.getXMapped();
+							double baseY = seatTopY - PLAYER_HIP_HEIGHT;
+							double baseZ = center.getZMapped();
+							for (int i = 0; i < riderCount; i++) {
+								if (matched[i]) continue;
+								VehicleRidingEntity rider = scratchRemoteRiders.get(i);
+								if (VehicleRiderMath.matchesSeatBase(
+										rider.getX(), rider.getY(), rider.getZ(), baseX, baseY, baseZ)) {
+									matched[i] = true;
+								}
+							}
+						}
+					}));
+			for (int i = 0; i < riderCount; i++) {
+				VehicleRidingEntity rider = scratchRemoteRiders.get(i);
+				if (matched[i]) {
+					PlayerEntity mcPlayer = world.getPlayerByUuid(rider.uuid);
+					setRemoteSeated(rider.uuid, mcPlayer == null ? null : mcPlayer.data, true);
+				} else {
+					setRemoteSeated(rider.uuid, null, false);
+				}
+			}
+		} finally {
+			scratchRemoteRiders.clear();
+		}
+	}
+
+	private static void setRemoteSeated(UUID uuid, Object mcPlayer, boolean seated) {
+		Object previous = remoteSeatedByUuid.get(uuid);
+		if (!seated || mcPlayer == null) {
+			if (previous != null) {
+				remoteSeatedByUuid.remove(uuid);
+				remoteSeatedPlayers.remove(previous);
+			}
+			return;
+		}
+		if (previous != mcPlayer) {
+			if (previous != null) remoteSeatedPlayers.remove(previous);
+			remoteSeatedByUuid.put(uuid, mcPlayer);
+			remoteSeatedPlayers.add(mcPlayer);
+		}
+	}
+
+	/** Removes tracked remote seated players who have dismounted or left the world. */
+	public static void pruneRemoteSeatedPlayers() {
+		if (remoteSeatedByUuid.isEmpty()) return;
+		Iterator<Map.Entry<UUID, Object>> it = remoteSeatedByUuid.entrySet().iterator();
+		while (it.hasNext()) {
+			Map.Entry<UUID, Object> entry = it.next();
+			if (!VehicleRiderMotion.isRiding(entry.getKey())) {
+				remoteSeatedPlayers.remove(entry.getValue());
+				it.remove();
+			}
+		}
 	}
 
 	private static Seat findSeat(Car car, HitResult crosshair) {
@@ -121,6 +235,28 @@ public final class VehicleSeats {
 			return interval[0];
 		}
 		return Double.POSITIVE_INFINITY;
+	}
+
+	/** Snapshots raw car-local FLOOR boxes as flat [minX, maxY, minZ, maxX, maxZ] entries. */
+	public static double[] extractFloorBoxes(List<Box> floors) {
+		if (floors == null || floors.isEmpty()) return new double[0];
+		int count = 0;
+		for (int i = 0, n = floors.size(); i < n; i++) {
+			if (floors.get(i) != null) count++;
+		}
+		if (count == 0) return new double[0];
+		double[] out = new double[count * 5];
+		int idx = 0;
+		for (int i = 0, n = floors.size(); i < n; i++) {
+			Box b = floors.get(i);
+			if (b == null) continue;
+			out[idx++] = b.getMinXMapped();
+			out[idx++] = b.getMaxYMapped();
+			out[idx++] = b.getMinZMapped();
+			out[idx++] = b.getMaxXMapped();
+			out[idx++] = b.getMaxZMapped();
+		}
+		return out;
 	}
 
 	/** Snapshots car-local FLOOR boxes (excluding doorways) as flat [minX, maxY, minZ, maxX, maxZ] entries. */

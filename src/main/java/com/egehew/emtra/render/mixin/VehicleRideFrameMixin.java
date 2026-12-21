@@ -2,6 +2,7 @@ package com.egehew.emtra.render.mixin;
 
 import com.egehew.emtra.render.SwayDebug;
 import com.egehew.emtra.render.VehicleMotion;
+import com.egehew.emtra.render.VehicleRiderMotion;
 import com.egehew.emtra.render.VehicleSeats;
 import org.mtr.libraries.it.unimi.dsi.fastutil.ints.IntObjectImmutablePair;
 import org.mtr.libraries.it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -122,6 +123,7 @@ public abstract class VehicleRideFrameMixin {
 
 	@Inject(method = "tick", at = @At("TAIL"), require = 1)
 	private static void emtra$clearSeatAfterLeavingVehicle(CallbackInfo ci) {
+		VehicleRiderMotion.pruneInactive();
 		if (ridingVehicleId == 0) VehicleSeats.updateClickTarget(null);
 		if (emtra$seat == null) return;
 		ClientPlayerEntity player = MinecraftClient.getInstance().getPlayerMapped();

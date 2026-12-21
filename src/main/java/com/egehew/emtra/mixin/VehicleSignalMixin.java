@@ -1,6 +1,7 @@
 package com.egehew.emtra.mixin;
 
 import com.egehew.emtra.duck.ISignalVehicle;
+import com.egehew.emtra.duck.ISignalVehicleExtraData;
 import com.egehew.emtra.signal.EmtraSignalNetwork;
 import com.egehew.emtra.signal.EmtraSignals;
 import com.egehew.emtra.signal.SignalConfig;
@@ -122,13 +123,14 @@ public abstract class VehicleSignalMixin extends VehicleSchema implements ISigna
 			return;
 		}
 		final boolean isDeparting = speed <= 0.0D;
-		// Reserve while moving, when ready to roll (doorCooldown == 0), or once doors are actively closing to depart
-		// so another train cannot steal the exit crossover during the 4.2s door-close countdown and trap closed doors.
+		// MTR only scouts a stopped automatic train once dwell is over. On that first call
+		// startUp() has not closed the doors yet. Lock the exit in this same simulation tick.
+		final int doors = vehicleExtraData.getDoorMultiplier();
+		final boolean closingNow = isDeparting && doors > 0 && doorCooldown == 4200L
+				&& !((ISignalVehicleExtraData) (Object) vehicleExtraData).emtra$sigDoorOverride();
 		final boolean effectiveReserve = EmtraSignalNetwork.shouldReserveOnScout(
-				reserveRail,
-				isDeparting,
-				doorCooldown,
-				vehicleExtraData.getDoorMultiplier()
+				reserveRail && (!isDeparting || cir.getReturnValue() < 0.0D),
+				isDeparting, doorCooldown, doors, closingNow
 		);
 		final double deceleration = vehicleExtraData.getDeceleration();
 		final double safeStoppingDistance = (!isDeparting && deceleration > 0.0D)

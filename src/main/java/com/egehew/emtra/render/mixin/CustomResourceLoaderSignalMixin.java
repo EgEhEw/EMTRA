@@ -13,6 +13,9 @@ public abstract class CustomResourceLoaderSignalMixin {
 
 	@Inject(method = "reload", at = @At("TAIL"), require = 0, remap = false)
 	private static void emtra$reloadCustomSignalModels(CallbackInfo ci) {
+		com.egehew.emtra.render.DisplayTextCache.clear();
+		com.egehew.emtra.render.JcmPidsCache.clear();
+		com.egehew.emtra.render.RolledQuadCache.clear();
 		EmtraSignalModelRegistry.reload();
 	}
 }

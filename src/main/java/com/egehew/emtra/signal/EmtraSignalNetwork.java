@@ -1469,22 +1469,14 @@ public final class EmtraSignalNetwork {
 		}
 	}
 
-	/**
-	 * Decides whether {@link #scout} should reserve forward signal blocks for a vehicle.
-	 * Moving vehicles and stopped vehicles with {@code doorCooldown == 0} always reserve when {@code reserveRail} is true.
-	 * At a platform, dwelling vehicles with open doors ({@code doorMultiplier > 0}) or a driver door-override
-	 * ({@code doorCooldown == 4200}) never reserve, while vehicles whose doors are actively closing to depart
-	 * ({@code doorMultiplier <= 0 && doorCooldown < 4200}) immediately lock their clear exit path so no oncoming
-	 * train can steal the junction during the 4.2s door-close countdown and trap them behind closed doors.
-	 */
 	public static boolean shouldReserveOnScout(boolean reserveRail, boolean isDeparting, long doorCooldown, int doorMultiplier) {
-		if (!reserveRail) {
-			return false;
-		}
-		if (!isDeparting || doorCooldown <= 0L) {
-			return true;
-		}
-		return doorMultiplier <= 0 && doorCooldown < 4200L;
+		return shouldReserveOnScout(reserveRail, isDeparting, doorCooldown, doorMultiplier, false);
+	}
+
+	/** Only a real departure check can claim a switch while the doors are still open. */
+	public static boolean shouldReserveOnScout(boolean reserveRail, boolean isDeparting, long doorCooldown, int doorMultiplier, boolean closingNow) {
+		return reserveRail && (!isDeparting || doorCooldown <= 0L || closingNow
+				|| (doorMultiplier <= 0 && doorCooldown < 4200L));
 	}
 
 	/**
@@ -1531,17 +1523,29 @@ public final class EmtraSignalNetwork {
 		// automatically to cover the full step distance during large ticks (1000ms catch-up / lag spikes).
 		final double vehicleSpeed = ((Object) vehicle instanceof ISignalVehicle sv) ? Math.max(0.0D, sv.emtra$sigGetSpeed()) : 0.0D;
 		final double stepGuard = computeStepGuardDistance(vehicleSpeed, vehicle.vehicleExtraData.getAcceleration(), currentTickMillis);
+		final int repeat1 = getRepeatIndex1(vehicle.vehicleExtraData);
+		final int repeat2 = getRepeatIndex2(vehicle.vehicleExtraData);
+		int index = Math.max(0, Utilities.getIndexFromConditionalList(path, checkRailProgress));
+
+		// At a reversing terminus the new nose is one train length from the buffer.
+		// Count the empty platform ahead of a short consist before applying normal
+		// exit lookahead. Keep this protection while rolling out of the platform.
+		final int previous = index == repeat1 && repeat2 > 0 ? repeat2 - 1 : index - 1;
+		double exitLookahead = 0.0D;
+		if (index < path.size() && previous >= 0 && previous < path.size()
+				&& path.get(previous).getDwellTime() > 0L && path.get(previous).isOppositeRail(path.get(index))) {
+			exitLookahead = Math.max(0.0D, path.get(index).getEndDistance() - checkRailProgress) + PRE_DEPARTURE_LOOKAHEAD;
+		}
 		final double baseBraking = isDeparting
 				? PRE_DEPARTURE_LOOKAHEAD
 				: Math.max(3.0D, safeStoppingDistance + 3.0D - (safeStoppingDistance % 3.0D));
-		final double brakingNoFlicker = Math.max(baseBraking, stepGuard);
-		final double entryReserveDist = Math.max(MAX_ENTRY_RESERVE_DISTANCE, stepGuard);
-		final double chainReserveDist = Math.max(MAX_CHAIN_RESERVE_DISTANCE, stepGuard);
+		final double brakingNoFlicker = Math.max(Math.max(baseBraking, stepGuard), exitLookahead);
+		final double reserveFloor = Math.max(stepGuard, exitLookahead);
+		final double entryReserveDist = Math.max(MAX_ENTRY_RESERVE_DISTANCE, reserveFloor);
+		final double chainReserveDist = Math.max(MAX_CHAIN_RESERVE_DISTANCE, reserveFloor);
 		final double entryReserveLimit = checkRailProgress + Math.min(brakingNoFlicker, entryReserveDist) + STOP_MARGIN;
 		final double chainReserveLimit = checkRailProgress + Math.min(brakingNoFlicker, chainReserveDist) + STOP_MARGIN;
 
-		final int repeat1 = getRepeatIndex1(vehicle.vehicleExtraData);
-		final int repeat2 = getRepeatIndex2(vehicle.vehicleExtraData);
 		final double repeatLength = (repeat2 > 0 && repeat1 >= 0 && repeat1 < path.size())
 				? (getTotalDistance(vehicle.vehicleExtraData, path) - path.get(repeat1).getStartDistance())
 				: 0.0D;
@@ -1551,7 +1555,6 @@ public final class EmtraSignalNetwork {
 				: findNextStationStop(path, checkRailProgress, repeat1, repeat2, repeatLength);
 		final double scanLimit = Math.min(checkRailProgress + brakingNoFlicker + STOP_MARGIN, effectivePathStop + 0.01D);
 
-		int index = Math.max(0, Utilities.getIndexFromConditionalList(path, checkRailProgress));
 		double distanceOffset = 0.0D;
 		boolean wrappedOnce = false;
 

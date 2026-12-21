@@ -1,5 +1,6 @@
 package com.egehew.emtra.mixin;
 
+import com.egehew.emtra.signal.SignalHead;
 import com.egehew.emtra.duck.IMtrSignalLink;
 import com.egehew.emtra.signal.SignalConfig;
 import com.egehew.emtra.signal.mc.BlockSignalBox;
@@ -50,9 +51,8 @@ public abstract class BlockSignalBaseUseMixin {
 					cir.setReturnValue(ActionResult.SUCCESS);
 					return;
 				}
-				final int aspects = BlockSignalBox.detectAspectsOfBlock(state.getBlock().data);
-				final boolean openAspectDirectly = aspects >= 2;
-				cir.setReturnValue(BlockSignalBox.openScreenForBox(world, linkedBox, player, aspects, openAspectDirectly));
+				final SignalHead head = SignalHead.detect(state.getBlock().data);
+				cir.setReturnValue(BlockSignalBox.openScreenForBox(world, linkedBox, player, head.code, head != SignalHead.UNKNOWN));
 			}
 		}
 	}

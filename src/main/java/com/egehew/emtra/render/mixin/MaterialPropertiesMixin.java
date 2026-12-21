@@ -57,7 +57,7 @@ public abstract class MaterialPropertiesMixin {
 			return emtra$hash;
 		}
 		final int hash = Objects.hash(shaderType, texture, vertexAttributeState, translucent, writeDepthBuf, cutoutHack);
-		if (EmtraClientConfig.RENDER_INSTANCING) {
+		if (EmtraClientConfig.RENDER_OPTIMIZATIONS) {
 			emtra$hash = hash;
 			emtra$hashed = true;
 		}

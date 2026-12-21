@@ -1,5 +1,6 @@
 package com.egehew.emtra.signal.mc.client;
 
+import com.egehew.emtra.signal.SignalHead;
 import com.egehew.emtra.signal.SignalAspectConfig;
 import com.egehew.emtra.signal.SignalModelIds;
 import com.egehew.emtra.signal.SignalState;
@@ -39,7 +40,7 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 	private static final int PANEL_GAP = 14;
 
 	private final BlockPos boxPos;
-	private final int detectedAspects;
+	private final int headCode;
 	private final boolean hasTarget;
 	private final boolean forward;
 	private final SignalState initialState;
@@ -67,14 +68,14 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 			SignalType initialType,
 			@Nullable String initialModelId,
 			@Nullable String initialAspectConfig,
-			int detectedAspects,
+			int headCode,
 			boolean hasTarget,
 			boolean forward,
 			SignalState initialState
 	) {
 		super();
 		this.boxPos = boxPos;
-		this.detectedAspects = SignalAspectConfig.clampAspects(detectedAspects);
+		this.headCode = SignalHead.fromCode(headCode).code;
 		this.selectedType = initialType == null ? SignalType.ENTRY_SIGNAL : initialType;
 		this.selectedModelId = SignalModelIds.normalize(initialModelId);
 		this.selectedAspectConfig = SignalAspectConfig.normalize(initialAspectConfig);
@@ -98,7 +99,7 @@ public final class EmtraSignalBoxScreen extends MTRScreenBase {
 					selectedType,
 					selectedModelId,
 					selectedAspectConfig,
-					this.detectedAspects,
+					this.headCode,
 					updatedConfig -> {
 						selectedAspectConfig = SignalAspectConfig.normalize(updatedConfig);
 						refreshButtons();

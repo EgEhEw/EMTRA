@@ -1,28 +1,38 @@
 package com.egehew.emtra.render;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+
+import org.mtr.mapping.holder.BlockEntity;
+import org.mtr.mapping.holder.BlockPos;
+import org.mtr.mapping.holder.BlockState;
 import org.mtr.mapping.holder.Box;
 import org.mtr.mapping.holder.ClientWorld;
 import org.mtr.mapping.holder.MinecraftClient;
+import org.mtr.mapping.holder.Vector3d;
+import org.mtr.mod.block.BlockPSDAPGDoorBase;
 import org.mtr.mod.render.PositionAndRotation;
 
 /**
- * 1-tick (50 ms) spatial cache for closed-door RenderVehicleHelper.canOpenDoors and JCM MTRUtil.canOpenDoors.
- * Only caches exact interior block-loop keys when doorValue <= 0 and separates MTR vs JCM keys so
- * active door animations (doorValue > 0) and Metropolis hooks never read stale or cross-mod results.
+ * Cache the scanned platform and unlocked door entities for one client tick. MTR still
+ * writes the current animation value on every hit. JCM has a separate, read-only scan.
  * Render thread only.
  */
 public final class DoorCheckCache {
 
 	private static final long TTL_NANOS = 50_000_000L;
-	private static final double EDGE_EPS = 1e-4;
+	private static final Vector3d UNIT_Z = new Vector3d(0, 0, 1);
 	private static final int TABLE_SIZE = 2048;
 	private static final int TABLE_MASK = TABLE_SIZE - 1;
 	private static final Slot[] TABLE = new Slot[TABLE_SIZE];
 
-	private static final int MAX_DEPTH = 8;
-	private static final Pending[] STACK = new Pending[MAX_DEPTH];
-	private static int depth;
+	private enum Scan { MTR, JCM, METROPOLIS }
+	private static Slot pendingMtr, pendingJcm, pendingMetro;
+	private static long tick;
+	private static final ArrayList<Slot> WITH_DOORS = new ArrayList<>();
 
+	private static FangsuReads fangsu;
+	private static Thread renderThread;
 	private static boolean frameActive;
 	private static long frameNanos;
 	private static Object frameWorldData;
@@ -33,46 +43,44 @@ public final class DoorCheckCache {
 		for (int i = 0; i < TABLE_SIZE; i++) {
 			TABLE[i] = new Slot();
 		}
-		for (int i = 0; i < MAX_DEPTH; i++) {
-			STACK[i] = new Pending();
-		}
 	}
 
 	public static void beginFrame() {
-		depth = 0;
-		frameActive = true;
+		pendingMtr = pendingJcm = pendingMetro = null;
+		frameActive = EmtraClientConfig.RENDER_OPTIMIZATIONS;
+		renderThread = frameActive ? Thread.currentThread() : null;
+		if (!frameActive) {
+			if (frameWorldData != null) {
+				clearDoors();
+				for (Slot slot : TABLE) slot.worldData = null;
+				frameWorldData = null;
+			}
+			return;
+		}
 		frameNanos = System.nanoTime();
 		final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
-		frameWorldData = world == null ? null : world.data;
+		final Object current = world == null ? null : world.data;
+		final long time = world == null ? 0 : world.getTime();
+		if (frameWorldData != current || tick != time) clearDoors();
+		tick = time;
+		if (frameWorldData != current) {
+			for (Slot slot : TABLE) slot.worldData = null;
+			frameWorldData = current;
+		}
 		lastPose = null;
 	}
 
-	/**
-	 * @return 1 (true), 0 (false) on cache hit; -1 on cache miss without pushing (bypass) or after pushing (must call {@link #finish(boolean)}).
-	 */
-	public static int tryBegin(Box doorway, PositionAndRotation pose, double doorValue, boolean jcm) {
-		if (doorValue > 0.0) {
-			return -1;
-		}
-		if (doorway == null || pose == null) {
-			return 0;
-		}
-		final Object worldData;
-		final long now;
-		if (frameActive) {
-			worldData = frameWorldData;
-			if (worldData == null) {
-				return 0;
-			}
-			now = frameNanos;
-		} else {
-			final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
-			if (world == null) {
-				return 0;
-			}
-			worldData = world.data;
-			now = System.nanoTime();
-		}
+	public static void endFrame() {
+		frameActive = false;
+		renderThread = null;
+		pendingMtr = pendingJcm = pendingMetro = null;
+		lastPose = null;
+	}
+
+	/** 1 or 0 on a cache hit, -1 to let the original implementation run. */
+	public static int beginJcm(Box doorway, PositionAndRotation pose) {
+		pendingJcm = null;
+		if (!frameActive || doorway == null || pose == null || frameWorldData == null) return -1;
 
 		final double dMinX = doorway.getMinXMapped();
 		final double dMaxX = doorway.getMaxXMapped();
@@ -90,12 +98,13 @@ public final class DoorCheckCache {
 			py = lastPy;
 			pz = lastPz;
 		} else {
-			final float pitch = (float) pose.pitch;
-			final float yaw = (float) pose.yaw;
-			cp = Math.cos(pitch);
-			sp = Math.sin(pitch);
-			cy = Math.cos(yaw);
-			sy = Math.sin(yaw);
+			// Use the same float trig table as MTR's Vector3d rotations, even at grid edges.
+			final Vector3d pitched = UNIT_Z.rotateX((float) pose.pitch);
+			final Vector3d yawed = UNIT_Z.rotateY((float) pose.yaw);
+			cp = pitched.getZMapped();
+			sp = pitched.getYMapped();
+			cy = yawed.getZMapped();
+			sy = yawed.getXMapped();
 			px = pose.position.x;
 			py = pose.position.y;
 			pz = pose.position.z;
@@ -146,70 +155,181 @@ public final class DoorCheckCache {
 		if (z < minZ) minZ = z;
 		if (z > maxZ) maxZ = z;
 
+		return lookup(minX, maxX, minY, maxY, minZ, maxZ, 0, Scan.JCM);
+	}
+
+	public static int beginMtr(double minX, double maxX, double minY, double maxY, double minZ, double maxZ, double value) {
+		pendingMtr = null;
+		if (!frameActive || frameWorldData == null) return -1;
+		return lookup(minX, maxX, minY, maxY, minZ, maxZ, value, Scan.MTR);
+	}
+
+	/** Only negative scans are reusable. A platform may have a door with a live setOpenState call. */
+	public static boolean metroEmpty(ClientWorld world, double minX, double maxX, double minY, double maxY, double minZ, double maxZ) {
+		if (Thread.currentThread() != renderThread) return false;
+		pendingMetro = null;
+		return frameWorldData != null && world.data == frameWorldData
+				&& lookup(minX, maxX, minY, maxY, minZ, maxZ, 0, Scan.METROPOLIS) == 0;
+	}
+
+	public static void finishMetro(boolean platform) {
+		if (Thread.currentThread() != renderThread) return;
+		if (!platform) publish(pendingMetro, false);
+		pendingMetro = null;
+	}
+
+	private static int lookup(double minX, double maxX, double minY, double maxY, double minZ, double maxZ, double value, Scan scan) {
+		final Object worldData = frameWorldData;
 		final double sx0 = minX - 1.0, sy0 = minY - 2.0, sz0 = minZ - 1.0;
 		final double sx1 = maxX + 1.0, sy1 = maxY + 2.0, sz1 = maxZ + 1.0;
-		final double dx = sx1 - sx0, dy = sy1 - sy0, dz = sz1 - sz0;
-		final double cx = Math.floor(dx), cySteps = Math.floor(dy), cz = Math.floor(dz);
-		final double ex = sx0 + cx, ey = sy0 + cySteps, ez = sz0 + cz;
-		// Near integer boundaries, floating-point loop accumulation can visit +/- 1 block; bypass cache there.
-		if (nearInt(sx0) || nearInt(sy0) || nearInt(sz0) || nearInt(dx) || nearInt(dy) || nearInt(dz) || nearInt(ex) || nearInt(ey) || nearInt(ez)) {
-			return -1;
-		}
-
+		// Level trains have an exactly four-block Y span. Simulate the inclusive
+		// step instead of discarding every such query as a rounding edge case.
 		final int bx0 = (int) Math.floor(sx0);
 		final int by0 = (int) Math.floor(sy0);
 		final int bz0 = (int) Math.floor(sz0);
-		final int bx1 = (int) Math.floor(ex);
-		final int by1 = (int) Math.floor(ey);
-		final int bz1 = (int) Math.floor(ez);
+		final int bx1 = DoorScan.lastBlock(sx0, sx1);
+		final int by1 = DoorScan.lastBlock(sy0, sy1);
+		final int bz1 = DoorScan.lastBlock(sz0, sz1);
+		if (bx1 == DoorScan.BYPASS || by1 == DoorScan.BYPASS || bz1 == DoorScan.BYPASS) return -1;
 
-		final int idx = hash(worldData, jcm, bx0, by0, bz0, bx1, by1, bz1) & TABLE_MASK;
+		final int idx = hash(worldData, scan, bx0, by0, bz0, bx1, by1, bz1) & TABLE_MASK;
 		final Slot slot = TABLE[idx];
-		if (slot.worldData == worldData && slot.jcm == jcm && now < slot.expiresNanos
+		if (slot.worldData == worldData && slot.scan == scan && slot.tick == tick && frameNanos < slot.expiresNanos
 				&& slot.bx0 == bx0 && slot.by0 == by0 && slot.bz0 == bz0
 				&& slot.bx1 == bx1 && slot.by1 == by1 && slot.bz1 == bz1) {
-			return slot.result ? 1 : 0;
+			if (slot.doors == null || slot.doors.isEmpty() || replay(slot, value)) return slot.result ? 1 : 0;
 		}
 
-		if (depth < MAX_DEPTH) {
-			final Pending p = STACK[depth++];
-			p.slot = slot;
-			p.worldData = worldData;
-			p.jcm = jcm;
-			p.bx0 = bx0;
-			p.by0 = by0;
-			p.bz0 = bz0;
-			p.bx1 = bx1;
-			p.by1 = by1;
-			p.bz1 = bz1;
-			p.now = now;
-		}
+		slot.worldData = null; // publish only once the original loop completes
+		if (slot.doors != null) slot.doors.clear();
+		slot.scan = scan;
+		slot.bx0 = bx0;
+		slot.by0 = by0;
+		slot.bz0 = bz0;
+		slot.bx1 = bx1;
+		slot.by1 = by1;
+		slot.bz1 = bz1;
+		if (scan == Scan.METROPOLIS) pendingMetro = slot;
+		else if (scan == Scan.JCM) pendingJcm = slot;
+		else pendingMtr = slot;
 		return -1;
 	}
 
-	public static void finish(double doorValue, boolean result) {
-		if (doorValue > 0.0 || depth <= 0) {
-			return;
+	private static boolean replay(Slot slot, double value) {
+		for (int i = 0; i < slot.doors.size(); i++) {
+			if (slot.doors.get(i).isRemoved()) return false;
 		}
-		final Pending p = STACK[--depth];
-		final Slot slot = p.slot;
-		if (slot == null) {
-			return;
+		for (int i = 0; i < slot.doors.size(); i++) {
+			((BlockPSDAPGDoorBase.BlockEntityBase) slot.doors.get(i).data).setDoorValue(value);
 		}
-		slot.worldData = p.worldData;
-		slot.jcm = p.jcm;
-		slot.bx0 = p.bx0;
-		slot.by0 = p.by0;
-		slot.bz0 = p.bz0;
-		slot.bx1 = p.bx1;
-		slot.by1 = p.by1;
-		slot.bz1 = p.bz1;
-		slot.result = result;
-		slot.expiresNanos = p.now + TTL_NANOS;
+		return true;
 	}
 
-	private static boolean nearInt(double v) {
-		return Math.abs(v - Math.rint(v)) < EDGE_EPS;
+	public static void rememberDoor(BlockEntity entity) {
+		final Slot slot = pendingMtr;
+		if (slot == null) return;
+		if (entity == null || !(entity.data instanceof BlockPSDAPGDoorBase.BlockEntityBase)) {
+			pendingMtr = null; // chunk or block entity still loading
+			return;
+		}
+		if (slot.doors == null) slot.doors = new ArrayList<>(4);
+		if (!slot.tracked) {
+			WITH_DOORS.add(slot);
+			slot.tracked = true;
+		}
+		slot.doors.add(entity);
+	}
+
+	/**
+	 * FangSu checks every position for IPlatformDoor before testing the block. Reuse a state
+	 * only after that position returned a null entity. A live entity may be locked, replaced,
+	 * or animated between two calls in the same tick and always follows the original path.
+	 */
+	public static BlockState fangsuState(ClientWorld world, BlockPos pos) {
+		if (renderThread != Thread.currentThread() || world.data != frameWorldData) return world.getBlockState(pos);
+		if (fangsu == null) fangsu = new FangsuReads();
+		return fangsu.state(world, pos);
+	}
+
+	public static BlockEntity fangsuEntity(ClientWorld world, BlockPos pos) {
+		if (renderThread != Thread.currentThread() || world.data != frameWorldData || fangsu == null
+				|| fangsu.probe != pos) return world.getBlockEntity(pos);
+		return fangsu.entity(world, pos);
+	}
+
+	private static final class FangsuReads {
+		private static final int SIZE = 16384;
+		private final BlockPos[] empty = new BlockPos[SIZE];
+		private final BlockState[] states = new BlockState[SIZE];
+		private long expires = frameNanos + TTL_NANOS;
+		private BlockPos probe;
+		private BlockState pending;
+		private int index;
+
+		BlockState state(ClientWorld world, BlockPos pos) {
+			if (frameNanos >= expires) clear();
+			// MTR creates an immutable BlockPos per iteration. Verify coordinates on hash collisions.
+			int hash = pos.hashCode() * 0x9e3779b9;
+			final int slot = (hash ^ (hash >>> 16)) & (SIZE - 1);
+			final boolean hit = pos.equals(empty[slot]);
+			final BlockState state = hit ? states[slot] : world.getBlockState(pos);
+			probe = pos;
+			index = slot;
+			pending = hit ? null : state;
+			return state;
+		}
+
+		BlockEntity entity(ClientWorld world, BlockPos pos) {
+			probe = null;
+			if (pending == null) return null;
+			final int slot = index;
+			final BlockState state = pending;
+			pending = null;
+			final BlockEntity current = world.getBlockEntity(pos);
+			if (current == null) {
+				empty[slot] = pos;
+				states[slot] = state;
+			}
+			return current;
+		}
+
+		void clear() {
+			expires = frameNanos + TTL_NANOS;
+			Arrays.fill(empty, null);
+			Arrays.fill(states, null);
+			probe = null;
+			pending = null;
+		}
+	}
+
+	private static void clearDoors() {
+		if (fangsu != null) fangsu.clear();
+		for (int i = 0; i < WITH_DOORS.size(); i++) {
+			final Slot slot = WITH_DOORS.get(i);
+			slot.worldData = null;
+			slot.doors.clear();
+			slot.tracked = false;
+		}
+		WITH_DOORS.clear();
+	}
+
+	public static boolean finishMtr(boolean result) {
+		publish(pendingMtr, result);
+		pendingMtr = null;
+		return result;
+	}
+
+	public static void finishJcm(boolean result) {
+		publish(pendingJcm, result);
+		pendingJcm = null;
+	}
+
+	private static void publish(Slot slot, boolean result) {
+		if (slot == null) return;
+		slot.worldData = frameWorldData;
+		slot.result = result;
+		slot.tick = tick;
+		slot.expiresNanos = frameNanos + TTL_NANOS;
 	}
 
 	/** Fast allocation-free CJK check matching MTR's IGui.isCjk(String). */
@@ -262,8 +382,8 @@ public final class DoorCheckCache {
 		return false;
 	}
 
-	private static int hash(Object worldData, boolean jcm, int bx0, int by0, int bz0, int bx1, int by1, int bz1) {
-		int h = System.identityHashCode(worldData) ^ (jcm ? 0x9E3779B9 : 0);
+	private static int hash(Object worldData, Scan scan, int bx0, int by0, int bz0, int bx1, int by1, int bz1) {
+		int h = System.identityHashCode(worldData) ^ (scan.ordinal() * 0x9E3779B9);
 		h = h * 31 + bx0;
 		h = h * 31 + by0;
 		h = h * 31 + bz0;
@@ -275,18 +395,12 @@ public final class DoorCheckCache {
 
 	private static final class Slot {
 		Object worldData;
-		boolean jcm;
+		Scan scan;
 		int bx0, by0, bz0, bx1, by1, bz1;
 		boolean result;
-		long expiresNanos;
-	}
-
-	private static final class Pending {
-		Slot slot;
-		Object worldData;
-		boolean jcm;
-		int bx0, by0, bz0, bx1, by1, bz1;
-		long now;
+		long expiresNanos, tick;
+		ArrayList<BlockEntity> doors;
+		boolean tracked;
 	}
 
 	private DoorCheckCache() {
