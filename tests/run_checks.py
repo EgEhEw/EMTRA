@@ -56,7 +56,7 @@ sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.j
             source_root / 'render/VehicleSeatPosePatch.java', source_root / 'render/RemotePlayerRidePatch.java',
             source_root / 'render/VehicleStopSmoothing.java']
 with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
-    classpath = ':'.join(str(jar.resolve()) for jar in jars)
+    classpath = ':'.join(str(path.resolve()) for path in [root / 'src/main/resources', *jars])
     subprocess.run(['javac', '-proc:none', '--release', '17', '-cp', classpath, '-d', directory,
                     *map(str, sources), str(root / 'tests/RegressionChecks.java')], check=True)
     subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath, 'RegressionChecks',

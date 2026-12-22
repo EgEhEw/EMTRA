@@ -1,5 +1,6 @@
 package com.egehew.emtra.passenger;
 
+import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.geom.Path2D;
 import java.io.IOException;
@@ -23,6 +24,21 @@ public final class RouteDiagram {
 		}
 
 		String key() { return number.strip().toUpperCase(Locale.ROOT); }
+	}
+
+	public static final Color DEFAULT_PAPER=new Color(0xd9d9d9);
+
+	// Keep the same base color for the preview and empty or printed paper.
+	// MTR applies interior shading to the in-world panel after drawing the ink.
+	public static Color paperColor(InputStream input) throws IOException {
+		BufferedImage texture=ImageIO.read(input);
+		if (texture==null) return DEFAULT_PAPER;
+		Color sample=new Color(texture.getRGB(texture.getWidth()/2,texture.getHeight()/2),true);
+		if (sample.getAlpha()==0) return DEFAULT_PAPER;
+		int r=sample.getRed(),g=sample.getGreen(),b=sample.getBlue();
+		int peak=Math.max(r,Math.max(g,b));
+		if (peak<=217) return new Color(r,g,b);
+		return new Color(Math.round(r*217f/peak),Math.round(g*217f/peak),Math.round(b*217f/peak));
 	}
 
 	private static volatile Font typeface=new Font(Font.SANS_SERIF,Font.BOLD,1);
@@ -178,13 +194,18 @@ public final class RouteDiagram {
 	}
 
 	public static BufferedImage draw(List<Line> lines,PassengerSettings s,Line active) {
+		return draw(lines,s,active,DEFAULT_PAPER);
+	}
+
+	public static BufferedImage draw(List<Line> lines,PassengerSettings s,Line active,Color paper) {
 		lines=group(lines,active);
 		BufferedImage image = new BufferedImage(2304, 256, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS,RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-		g.setColor(new Color(s.digital ? 0xf2faff : 0xffffff));
+		Color background=s.digital ? new Color(0xf2faff) : paper;
+		g.setColor(background);
 		g.fillRect(0, 0, 2304, 256);
 		Map<Anchor,Integer> columns = new HashMap<>();
 		List<Row> rows = align(lines, columns);
@@ -256,7 +277,7 @@ public final class RouteDiagram {
 			}
 			g.setColor(Color.BLACK);
 			g.fillOval(p.x-radius,p.y-radius,2*radius,2*radius);
-			g.setColor(Color.WHITE);
+			g.setColor(s.digital ? Color.WHITE : background);
 			int inside=radius-(count==1 ? 5 : 3);
 			g.fillOval(p.x-inside,p.y-inside,2*inside,2*inside);
 			int font=Math.min(count>2 ? 17 : count==2 ? 32 : 42,(count>2 ? 15 : count==2 ? 26 : 31)*s.font/100);

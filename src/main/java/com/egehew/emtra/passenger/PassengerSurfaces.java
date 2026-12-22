@@ -85,6 +85,7 @@ public final class PassengerSurfaces {
 		ASSETS.clear();
 		DISPLAYS.clear();
 		PassengerTextures.clear();
+		PassengerTextures.loadPaper();
 		ResourceManagerHelper.readResource(new Identifier("mtr","font/noto-sans-semibold.ttf"),RouteDiagram::loadFont);
 		ResourceManagerHelper.readDirectory("emtra", (id,in) -> {
 			if (!id.getPath().endsWith("_surfaces.json")) return;
@@ -167,10 +168,10 @@ public final class PassengerSurfaces {
 			} else {
 				boolean lcd=first.kind().equals("PINFO");
 				if (lcd && displays.screen==null)
-					displays.screen=PassengerTextures.display(s,vehicle.getIsOnRoute() ? data.departure() : -1);
+					displays.screen=PassengerTextures.vehicleDisplay(s,vehicle.getId(),vehicle.getIsOnRoute() ? data.departure() : -1);
 				if (!lcd && displays.map==null)
 					displays.map=PassengerTextures.vehicleMap(data,vehicle.getIsOnRoute(),extra);
-				panel.schedule(transform,offset,lcd ? displays.screen : displays.map,true,panel.content);
+				panel.schedule(transform,offset,lcd ? displays.screen : displays.map,first.emissive(s),panel.content);
 			}
 		}
 	}

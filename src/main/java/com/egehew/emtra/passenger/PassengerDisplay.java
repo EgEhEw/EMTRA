@@ -22,8 +22,7 @@ public final class PassengerDisplay {
 		private static final int BLACK_MILLIS=200;
 		private final java.util.List<String> items;
 		private int index;
-		private long readyAt=BLACK_MILLIS, started=-1;
-		private boolean lastShown;
+		private long readyAt=BLACK_MILLIS, started=-1, switchAt=Long.MAX_VALUE;
 		public Playlist(java.util.List<String> available) {
 			items=new java.util.ArrayList<>(available);
 		}
@@ -31,29 +30,42 @@ public final class PassengerDisplay {
 		public String current() { return items.isEmpty() ? null : items.get(index); }
 		public String next() { return items.size()<2 ? null : items.get((index+1)%items.size()); }
 
+		public boolean transitioning(long now) { return now<readyAt; }
+
+		public boolean finished(long now) {
+			return items.size()>1 && now>=switchAt;
+		}
+
+		public void skipNext() {
+			if (items.size()<2) return;
+			int next=(index+1)%items.size();
+			items.remove(next);
+			if (next==0) index--;
+		}
+
 		public void skipBroken() {
 			items.remove(index);
 			if (index>=items.size()) index=0;
 			started=-1;
-			lastShown=false;
+			switchAt=Long.MAX_VALUE;
 		}
 
 		// Negative positions indicate a black transition. A single GIF loops without one.
 		public long position(long now,MediaClip clip) {
-			if (now<readyAt) return -1;
-			if (started<0) started=now;
-			long elapsed=Math.max(0,now-started);
-			if (items.size()==1) return elapsed;
-			if (elapsed>=clip.duration() && lastShown) {
+			if (transitioning(now)) return -1;
+			if (finished(now)) {
 				index=(index+1)%items.size();
 				started=-1;
-				lastShown=false;
+				switchAt=Long.MAX_VALUE;
 				readyAt=now+BLACK_MILLIS;
 				return -1;
 			}
+			if (started<0) started=now;
+			long elapsed=Math.max(0,now-started);
+			if (items.size()==1) return elapsed;
 			// On slow frames, present the final image before switching instead of wrapping.
 			if (elapsed>=clip.duration()) elapsed=clip.lastFrameStart();
-			lastShown=elapsed>=clip.lastFrameStart();
+			if (elapsed>=clip.lastFrameStart()) switchAt=started+clip.duration();
 			return elapsed;
 		}
 	}

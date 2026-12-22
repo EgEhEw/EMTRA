@@ -143,11 +143,29 @@ public class PassengerChecks {
         var slow=new PassengerDisplay.Playlist(List.of("a.gif","b.gif"));
         check(slow.position(1200,clip)==0); // decoding ended late
         check(slow.position(1450,clip)==100); // low FPS still presents the final frame
+        check(slow.finished(1550) && !slow.transitioning(1550));
         check(slow.position(1550,clip)<0 && slow.current().equals("b.gif"));
         slow.skipBroken();
         check(slow.current().equals("a.gif") && slow.next()==null);
         slow.skipBroken();
         check(slow.current()==null);
+        // The second decoder can be late or fail. Keep the old image until a
+        // playable successor is ready, then perform just one black transition.
+        var delayed=new PassengerDisplay.Playlist(List.of("a.gif","bad.gif","b.gif"));
+        check(delayed.position(200,clip)==0 && delayed.position(300,clip)==100);
+        check(!delayed.finished(399) && delayed.finished(400));
+        delayed.skipNext();
+        check(delayed.current().equals("a.gif") && delayed.next().equals("b.gif"));
+        for (long now=400;now<2400;now+=20) {
+            check(delayed.finished(now) && !delayed.transitioning(now));
+        }
+        check(delayed.position(2400,extended)<0 && delayed.current().equals("b.gif"));
+        check(delayed.transitioning(2599) && !delayed.transitioning(2600));
+        check(delayed.position(2600,extended)==0 && delayed.position(43599,extended)==40999);
+        check(delayed.finished(43600));
+        delayed.skipNext(); // failed wraparound to index zero
+        check(delayed.current().equals("b.gif") && delayed.next()==null);
+        check(delayed.position(43600,extended)==41000 && !delayed.finished(43600));
         try (var font=PassengerChecks.class.getResourceAsStream("/assets/mtr/font/noto-sans-semibold.ttf")) {
             check(font!=null);
             RouteDiagram.loadFont(font);
@@ -163,9 +181,23 @@ public class PassengerChecks {
         check(java.util.Arrays.equals(paper.getRGB(0,0,2304,256,null,0,2304),
                 RouteDiagram.draw(List.of(t4),map).getRGB(0,0,2304,256,null,0,2304)));
         check((paper.getRGB(74,83)&0xffffff)==t4.rgb());
+        int background=RouteDiagram.DEFAULT_PAPER.getRGB();
+        try (var in=PassengerChecks.class.getResourceAsStream("/assets/emtra/textures/passenger/paper.png")) {
+            check(in!=null && RouteDiagram.paperColor(in).getRGB()==background && background==0xffd9d9d9);
+        }
+        check(paper.getRGB(0,0)==background && paper.getRGB(205,128)==background);
+        var flat=new java.awt.image.BufferedImage(2,2,java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        flat.setRGB(1,1,0xffb8bec4);
+        var encodedPaper=new java.io.ByteArrayOutputStream();
+        ImageIO.write(flat,"png",encodedPaper);
+        var sample=RouteDiagram.paperColor(new java.io.ByteArrayInputStream(encodedPaper.toByteArray()));
+        var customPaper=RouteDiagram.draw(List.of(t4),map,null,sample);
+        check(customPaper.getRGB(0,0)==0xffb8bec4 && customPaper.getRGB(205,128)==0xffb8bec4);
+        check((customPaper.getRGB(400,128)&0xffffff)==t4.rgb());
         map.digital=true;
         map.progress=true;
         var progress=RouteDiagram.draw(List.of(t4,returning),map);
+        check(progress.getRGB(0,0)==0xfff2faff);
         check((progress.getRGB(1900,128)&0xffffff)==0xb8baba);
         check((progress.getRGB(1500,128)&0xffffff)==t4.rgb());
         if (args.length>1) {
@@ -214,16 +246,16 @@ public class PassengerChecks {
                 stop(11,"Bağcılar"),stop(12,"Kirazlı")),-1);
         var twin=new RouteDiagram.Line("M3",a.rgb(),c.stops(),-1);
         var split=RouteDiagram.draw(List.of(a,twin),s);
-        check(split.getRGB(59,75)==-1 && split.getRGB(59,181)==-1 && split.getRGB(25,128)!=-1);
-        check(split.getRGB(2099,75)==-1 && split.getRGB(2099,181)==-1);
-        check(split.getRGB(2088,75)!=-1 && split.getRGB(2088,181)!=-1);
+        check(split.getRGB(59,75)==background && split.getRGB(59,181)==background && split.getRGB(25,128)!=background);
+        check(split.getRGB(2099,75)==background && split.getRGB(2099,181)==background);
+        check(split.getRGB(2088,75)!=background && split.getRGB(2088,181)!=background);
         // Same station, different platform. Keep the stops aligned, with a separate ring in each lane.
         var separateStops=new java.util.ArrayList<>(b.stops());
         separateStops.set(3,new RouteDiagram.Stop(shared.stationId(),2003,shared.name(),List.of()));
         var otherPlatform=new RouteDiagram.Line("M9",b.rgb(),separateStops,-1);
         var parallel=RouteDiagram.draw(List.of(a,otherPlatform),s);
         check(parallel.getRGB(1341-11,75)==0xff000000 && parallel.getRGB(1341-11,181)==0xff000000);
-        check(parallel.getRGB(1341-11,128)==-1);
+        check(parallel.getRGB(1341-11,128)==background);
         var crossing=RouteDiagram.draw(List.of(a,b),s);
         check(crossing.getRGB(1341-11,128)==0xff000000);
         // The same service returns via different platforms, sharing only the terminals.
@@ -248,8 +280,8 @@ public class PassengerChecks {
         check(third.getRGB(1334,44)==0xff000000 && third.getRGB(1334,200)==0xff000000);
         var branch=RouteDiagram.draw(List.of(a,c),s);
         check(crossing.getWidth()==9*crossing.getHeight());
-        check(crossing.getRGB(1341,128)==-1);
-        check(branch.getRGB(1152,128)==-1);
+        check(crossing.getRGB(1341,128)==background);
+        check(branch.getRGB(1152,128)==background);
         check((branch.getRGB(430,124)&0xffffff)==a.rgb());
         check((branch.getRGB(430,132)&0xffffff)==c.rgb());
         s.roundBadge=true;

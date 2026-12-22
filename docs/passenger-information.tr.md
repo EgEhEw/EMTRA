@@ -25,6 +25,8 @@ Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk 
 | Hazır çizim kullan | **Custom PNG** | Seçtiğin 9:1 PNG haritayı gösterir. **Mode** ile otomatiğe dönebilirsin. |
 | Haritayı kapat | **Off** | Tabelada rota çizilmez. |
 
+**Paper** modunda boş tabela, rota haritası ve önizleme aynı zemin rengini kullanır. Rengi değiştirmek için kaynak paketine düz renkli bir `assets/emtra/textures/passenger/paper.png` ekle. EMTRA yükleme sırasında ortadaki pikseli okur ve parlamayı azaltmak için en parlak kanalı 217/255 ile sınırlar. Araç içinde MTR, boş tabelaya ve basılı haritaya kabin gölgelendirmesini uygular. Bu yüzden kağıt, depodaki önizlemeden daha koyu görünebilir. **Custom PNG** seçildiğinde de **Paper** kabin ışığını, **Digital** ekran ışığını kullanır.
+
 **T4 örneği.** Gidiş ve dönüş aynı hat numarasını taşıyor ve istasyon dizileri birbirinin tam tersiyse ikisini birlikte seçtiğinde tek çizgi görünür. Araç aktif yönü kullanır. Gerçek çatallarda ortak MTR peronları birleşir. Aynı istasyonda farklı peron kullanan ayrı hatlar yan yana çizilir.
 
 **Direction** çizimin okuma yönünü değiştirir. **Badge** daire, kapsül veya kapalı seçeneklerini sunar. **Labels** tek hat üzerindeki adların yerini, **Font** yazı boyutunu, **Transfers** aktarma işaretlerini ayarlar. **Next route** önizlemedeki rotayı değiştirir.

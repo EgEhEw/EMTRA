@@ -67,9 +67,14 @@ public final class SurfaceLayout {
 
 		public boolean poster() { return kind.equals("SFRAME"); }
 
-		// Printed material follows the vehicle's own draw distance, including custom paper maps.
+		// Printed signs belong to the same interior layer as their frame, even
+		// while empty or using a custom PNG. Only powered screens emit light.
+		public boolean emissive(PassengerSettings settings) {
+			return kind.equals("PINFO") || kind.equals("LINEDEST") && settings.digital;
+		}
+
 		public boolean visible(PassengerSettings settings,boolean screensVisible) {
-			return screensVisible || poster() || kind.equals("LINEDEST") && !settings.digital;
+			return screensVisible || !emissive(settings);
 		}
 		public String key(String vehicle,int car) {
 			return car+"/"+vehicle.toLowerCase(Locale.ROOT)+"/"+id;

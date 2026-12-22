@@ -110,6 +110,11 @@ public class AbbSurfaceChecks {
                 for (boolean digital:List.of(false,true)) {
                     settings.digital=digital;
                     boolean fixed=face.poster() || face.kind().equals("LINEDEST") && !digital;
+                    for (var mode:PassengerSettings.Mode.values()) {
+                        settings.mode=mode;
+                        if (face.emissive(settings)==fixed)
+                            throw new AssertionError("Unexpected lighting for "+face.id()+" in "+mode);
+                    }
                     if (!face.visible(settings,true) || face.visible(settings,false)!=fixed)
                         throw new AssertionError("Unexpected distance filtering for "+face.id());
                 }
