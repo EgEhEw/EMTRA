@@ -55,20 +55,20 @@ public abstract class DashboardScreenMixin extends ScreenExtension implements IG
 	@Inject(method = "init2", at = @At("TAIL"))
 	private void emtra$onInit2(CallbackInfo ci) {
 		emtra$buttonSelectAlternatePlatforms = new ButtonWidgetExtension(0, 0, 0, SQUARE_SIZE, TextHelper.translatable("gui.mtr.alt_platforms"), button -> emtra$onClickSelectAlternatePlatforms());
-		final int bottomRowY = height - SQUARE_SIZE;
+		final int bottomRowY = getHeightMapped() - SQUARE_SIZE;
 		IDrawing.setPositionAndWidth(emtra$buttonSelectAlternatePlatforms, 0, bottomRowY, PANEL_WIDTH / 2);
 		IDrawing.setPositionAndWidth(buttonDoneEditingRouteDestination, PANEL_WIDTH / 2, bottomRowY, PANEL_WIDTH / 2);
-		emtra$buttonSelectAlternatePlatforms.visible = false;
+		emtra$buttonSelectAlternatePlatforms.setVisibleMapped(false);
 		addChild(new ClickableWidget(emtra$buttonSelectAlternatePlatforms));
 	}
 
 	@Inject(method = "toggleButtons", at = @At("TAIL"))
 	private void emtra$onToggleButtons(CallbackInfo ci) {
 		if (emtra$buttonSelectAlternatePlatforms != null) {
-			final boolean visible = buttonDoneEditingRouteDestination != null && buttonDoneEditingRouteDestination.visible && editingRoute != null && isValidRoutePlatformIndex();
-			emtra$buttonSelectAlternatePlatforms.visible = visible;
+			final boolean visible = buttonDoneEditingRouteDestination != null && buttonDoneEditingRouteDestination.getVisibleMapped() && editingRoute != null && isValidRoutePlatformIndex();
+			emtra$buttonSelectAlternatePlatforms.setVisibleMapped(visible);
 			if (visible) {
-				final int bottomRowY = height - SQUARE_SIZE;
+				final int bottomRowY = getHeightMapped() - SQUARE_SIZE;
 				IDrawing.setPositionAndWidth(emtra$buttonSelectAlternatePlatforms, 0, bottomRowY, PANEL_WIDTH / 2);
 				IDrawing.setPositionAndWidth(buttonDoneEditingRouteDestination, PANEL_WIDTH / 2, bottomRowY, PANEL_WIDTH / 2);
 				final RoutePlatformData rpd = editingRoute.getRoutePlatforms().get(editingRoutePlatformIndex);

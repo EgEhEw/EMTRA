@@ -89,6 +89,7 @@ public abstract class MainRendererMixin {
 	@Inject(method = "render(Lorg/mtr/mod/entity/EntityRendering;FFLorg/mtr/mapping/mapper/GraphicsHolder;I)V", at = @At("HEAD"), require = 0, remap = false)
 	private void emtra$beginFrame(EntityRendering entity, float yaw, float tickDelta, GraphicsHolder graphicsHolder, int light, CallbackInfo ci) {
 		RailRenderCache.beginFrame();
+		com.egehew.emtra.passenger.PassengerTextures.sweep();
 		com.egehew.emtra.render.MtrInstancer.beginFrame();
 		com.egehew.emtra.render.DoorCheckCache.beginFrame();
 		com.egehew.emtra.sound.SoundFilters.update();

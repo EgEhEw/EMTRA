@@ -33,7 +33,7 @@ public final class EmtraMixinPlugin implements IMixinConfigPlugin {
 			case "ArrivalsRequestCompatMixin" -> magicPresent && emtraRouting;
 			// Preserve saved EMTRA route choices and depot data across provider changes,
 			// and keep Create-style signalling active regardless of alternate platform provider.
-			case "DepotMixin", "DepotSchemaMixin", "RoutePlatformDataSchemaMixin",
+			case "PassengerDataMixin", "PassengerVehicleMixin", "DepotMixin", "DepotSchemaMixin", "RoutePlatformDataSchemaMixin",
 					"RailSignalMixin", "DataSyncSignalMixin", "SimulatorSignalMixin",
 					"SidingSignalMixin", "VehicleSignalMixin", "VehicleExtraDataSignalMixin",
 					"BlockSignalBaseMixin", "BlockSignalBaseUseMixin", "ItemBrushSignalMixin",

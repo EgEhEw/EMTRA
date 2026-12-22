@@ -44,6 +44,7 @@ public abstract class DepotMixin extends DepotSchema {
 
 	@Inject(method = "<init>(Lorg/mtr/core/serializer/ReaderBase;Lorg/mtr/core/data/Data;)V", at = @At("TAIL"))
 	private void emtra$onInit(ReaderBase readerBase, Data data, CallbackInfo ci) {
+		com.egehew.emtra.passenger.PassengerData.of(this).read(readerBase);
 		if ((Object) this instanceof IDepotAlternatePaths) {
 			final ObjectArrayList<AlternatePath> list = ((IDepotAlternatePaths) (Object) this).emtra$getAlternatePaths();
 			readerBase.iterateReaderArray("alternatePaths", list::clear, readerBaseChild -> list.add(new AlternatePath(readerBaseChild)));

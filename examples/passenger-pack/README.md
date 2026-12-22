@@ -1,0 +1,25 @@
+# EMTRA 1.5.0 araç içi içerik paketi
+
+Bu klasörü Minecraft 1.20.1 profilinin `resourcepacks` dizinine kopyala ve kaynak paketini etkinleştir. Araç modelinin yüzey tanımlarını içeren ABB paketini de etkin tut. Dosya adlarında küçük İngilizce harf, rakam, alt çizgi veya tire kullan. Değişikliklerden sonra F3+T ile kaynakları yenile.
+
+| Dizin | İçerik |
+| --- | --- |
+| `assets/emtra/route_maps/custom/` | 9:1 PNG güzergâh haritası |
+| `assets/emtra/multimedia/wallpapers/` | 16:9 PNG giriş ekranı arka planı |
+| `assets/emtra/multimedia/media/` | Yalnızca GIF (16:9 önerilir) |
+| `assets/emtra/posters/portrait/` | Dikey afişler için PNG |
+| `assets/emtra/posters/landscape/` | Yatay afişler için PNG |
+
+MTR araç yapılandırmasında hız ve ivme ayarlarının bulunduğu ekranda, araç seçiminin yanındaki **Passenger Information** seçeneğini aç. Dar ekranlarda düğme **Passengers** veya **PIS** olarak görünür.
+
+- **Route Map** sekmesinde otomatik rotayı kullanabilir, hazır PNG seçebilir veya **Multiple** modunda dört rota seçebilirsin. Hat sırası seçim sırasına göre belirlenir. **Rotate line order** ilk hattı sona taşır. Hatların birleşmesini istediğin duraklarda aynı MTR peronunu seç. Aynı istasyonda farklı peronlar kullanan hatlar ayrı çizgilerde hizalanır. **Select routes** ile MTR’nin arama ve renkli hat listelerini aç. **Manual** tek rota seçer. **Multiple** en fazla dört rota seçer.
+- **Automatic** seçiliyken yanındaki düğmeyle **Paper** veya **Digital** seç. İkisi de sefer sırasında aracın aktif rotasını izler. **Preview** ekranında **Next route** ile diğer yönleri inceleyebilirsin. **Paper** modunda otomatik harita depoda ilk atanmış güzergâhı gösterir. **Digital** modunda pano seferle açılır. Kâğıt haritalar da dijital panolar gibi aydınlatılır. Afişler ve kâğıt haritalar araç göründüğü sürece çizilir. 64 blok sınırı yalnızca multimedya ve dijital rota ekranlarına uygulanır. **Progress** ile geçilen durakları soluk gösterebilirsin. Hat rengi rotadan gelir. Aynı hat numarasındaki gidiş ve dönüş durakları tam ters sıradaysa tek çizgi görünür. İki yön de seçiliyken araç hangi yöndeyse o yön gösterilir. Tek rota seçtiğinde karşı yön bulunursa **Switch direction** ile ona geçebilirsin. Farklı duraklara giden kollar haritada kalır. **Labels** ile tek hat üzerinde durak adlarını dönüşümlü, yukarıda veya aşağıda gösterebilirsin. **Badge** düğmesiyle kapsül veya daire seçebilir ya da rozeti kapatabilirsin.
+- Galeride görseli büyütmek için imleci üzerine getir, seçmek için tıkla. GIF’ler galeride oynar. Oynatma sırasını köşedeki numara gösterir. Listeden çıkarmak için tekrar tıkla.
+- **Multimedia** sekmesinde oynatma listesi boşsa açılış SDDM giriş ekranında kalır. Oturum adı **Plasma (X11)** olarak görünür. Açılışta NO SIGNAL, Searching TX, Check TX’s input signal ve Linux günlüğü görünür. **GIF playlist** doluysa SDDM üç saniye gösterilir. Her GIF son karesine kadar bir kez oynatılır, sonra sıradakine geçilir. Eski listelerdeki PNG’ler atlanır. GIF’e geçerken ekran 200 ms kararır. Tek GIF’in döngüleri arasında bu geçiş tekrarlanmaz. **Boot** kapalıyken de üç saniyelik giriş ekranı korunur. **Preview** ve **Restart** ile açılışı kontrol edebilirsin.
+- **Posters** aynı ölçüdeki panelleri vagonlar arasında gruplar. Ölçüye basıp tüm gruba PNG ata. **Individual** ile tek panel seçebilirsin. **Clear** ile o alanın özgün dokusuna dönebilirsin. Atama aynı vagon sırası, model ve yüzey kimliğine sahip araçlara uygulanır.
+- **Resize all** ile dizideki tüm panelleri, görsel seçim ekranındaki **Resize** ile açık grubu veya tek paneli ayarla. Varsayılan **Fit**, görselin tamamını oranını koruyarak ortalar. Kenarlarda boş panelin özgün dokusu görünür. **Stretch** görseli çerçeve boyutlarına esnetir. **Crop** oranı koruyarak kenarları kırpar. Farklı ayarlar varsa **Mixed** görünür ve ilk tıklamada **Fit** uygulanır. Rastgele dağıtım boyut ayarlarını korur.
+- **Image pool** içinde rastgele dağıtıma katılacak PNG’leri işaretle. **Select all** tüm etkin paketleri kapsar. **Back** ile dönüp **Randomize all** düğmesine bas. Her görsel bir kez kullanılınca liste yeniden karıştırılır. **Save** ile havuz ve dağılım kaydedilir. Yeniden dağıtmak için **Randomize all** düğmesine tekrar bas.
+- **General** sekmesinde bir ad yazıp **Save preset** ile ayarlarını kaydet. Aynı adı tekrar kullanırsan üzerine yazmak için ikinci kez bas. Başka bir depoda **Load preset** ile taslağa yükle, ardından **Save** ile uygula. Hazır ayarlar yerel profilin `config/emtra/passenger-presets/` klasöründedir. Görsel dosyaları hazır ayara gömülmez.
+- **Save** ayarları tüm depoya uygular ve araç yapılandırmasına döner. Çok oyunculuda sunucuda ve istemcilerde EMTRA kurulmalı. Görseller her istemcinin etkin kaynak paketinden okunur.
+
+Oynatma listesinde sabit öğe sınırı yoktur. Medya için 640 × 360 önerilir. Oynatma listesindeki her görsel için 4.194.304 piksel sınırı vardır. Her GIF karesi en az 40 ms gösterilir. Uzun GIF’lerde oynatıcı her kareyi saklayabilmek için çözünürlüğü düşürür. Karelerin toplam piksel verisi GIF başına yaklaşık 38 MiB ile sınırlıdır.

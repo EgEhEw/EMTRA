@@ -75,11 +75,16 @@ with tempfile.TemporaryDirectory(prefix='emtra-forge-') as temporary:
     classes.mkdir()
     subprocess.run([str(args.jdk / 'bin/javac'), '-proc:none', '-encoding', 'UTF-8', '--release', '17',
                     '-cp', ':'.join(map(str, classpath)), '-d', str(classes), *map(str, sources)], check=True)
-    for path in classes.rglob('*.class'):
-        name = '.'.join(path.relative_to(classes).with_suffix('').parts)
-        bytecode = subprocess.check_output([str(args.jdk / 'bin/javap'), '-c', '-p', '-classpath', str(classes), name], text=True)
-        if re.search(r'// (?:InterfaceMethod|Method|Field) net/minecraft/', bytecode):
-            raise SystemExit(f'Normal ForgeGradle reobfuscation required: {name}')
+    names = ['.'.join(path.relative_to(classes).with_suffix('').parts) for path in classes.rglob('*.class')]
+    # javac can reference an inherited Minecraft field through the MTR subclass.
+    # Its owner then looks safe, but the unremapped field name fails on Forge.
+    unsafe = re.compile(r'// (?:(?:InterfaceMethod|Method|Field) net/minecraft/|'
+                        r'Field org/mtr/mapping/[^ ]+\.(?:visible|active|width|height):)')
+    for start in range(0, len(names), 64):
+        bytecode = subprocess.check_output([str(args.jdk / 'bin/javap'), '-c', '-p', '-classpath', str(classes),
+                                            *names[start:start+64]], text=True)
+        if match := unsafe.search(bytecode):
+            raise SystemExit(f'Normal ForgeGradle reobfuscation required: {match.group()}')
 
     staging = Path(temporary) / output.name
     with ZipFile(staging, 'w', ZIP_DEFLATED) as jar:

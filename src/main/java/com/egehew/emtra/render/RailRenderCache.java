@@ -646,6 +646,13 @@ public final class RailRenderCache {
 		return dx * fwdX + dy * fwdY + dz * fwdZ > 0;
 	}
 
+	/** Use the same camera snapshot as the rail pass, with clearance for long car bodies. */
+	public static boolean dynamicScreenVisible(double x,double y,double z) {
+		updateCamera();
+		double dx=x-camX,dy=y-camY,dz=z-camZ;
+		return dx*dx+dy*dy+dz*dz<=64*64 && dx*fwdX+dy*fwdY+dz*fwdZ>=-18;
+	}
+
 	private static void updateCamera() {
 		if (frameHook) {
 			if (cameraFrame == frameId) {

@@ -66,6 +66,7 @@ public final class RegressionChecks {
     private static final Siding SIDING = new Siding(new Position(0, 0, 0), new Position(10, 0, 0), 10, TransportMode.TRAIN, DATA);
 
     public static void main(String[] args) throws Exception {
+        PassengerChecks.main(new String[0]);
         check(!MagicMtrCompat.isPresent(), "Magic must remain optional");
         testArrivals();
         testRouting();

@@ -37,12 +37,16 @@ public abstract class ModelPropertiesPartSeatsMixin extends ModelPropertiesPartS
 		throw new AssertionError();
 	}
 
-	@Inject(method = "lambda$writeCache$8", at = @At("HEAD"), require = 1)
+	@Inject(method = "lambda$writeCache$8", at = @At("HEAD"), require = 1, cancellable = true)
 	private void emtra$cacheBlockbenchSeats(Identifier texture, ObjectArrayList<?> cubes,
 			Object2ObjectOpenHashMap<?, ?> materials, Object2ObjectOpenHashMap<?, ?> closedMaterials,
 			OptimizedModelWrapper doorModel, MutableBox bounds, ObjectArrayList<?> displays,
 			ObjectArraySet<Box> floors, ObjectArraySet<Box> doors, ObjectArrayList<PartPosition> normal,
 			ObjectArrayList<PartPosition> flipped, CallbackInfo ci) {
+		if (type == PartType.NORMAL && com.egehew.emtra.passenger.PassengerSurfaces.capture(texture,names,positionDefinitions,normal,flipped)) {
+			ci.cancel();
+			return;
+		}
 		emtra$cacheSeats(bounds, normal, flipped, 0, false);
 	}
 

@@ -1,0 +1,144 @@
+# EMTRA 1.5.0 araç içi yolcu bilgilendirme kılavuzu
+
+**Passenger Information** ile bir depoya bağlı araçların güzergâh tabelalarını, multimedya ekranlarını ve afişlerini ayarlayabilirsin. Ayarları bir aracın yapılandırma ekranından açarsın. **Save**, değişiklikleri deponun tamamına uygular.
+
+Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk dört bölümle başlayabilir. Kaynak paketi veya hazır ayar üreten bir araç ya da dil modeli için 5. ve 6. bölümlerde dosya biçimleri ve örnekler var.
+
+## 1. İlk kurulum
+
+1. Minecraft sürümüne ve mod yükleyicine uygun MTR ile EMTRA'yı kur. Çok oyunculuda sunucu ve istemcilerde EMTRA bulunmalı.
+2. Yolcu panoları tanımlı bir araç paketi etkinleştir. Araç modelinde hangi yüzeylerin kullanılabildiğini bu paket belirler.
+3. Kendi görsellerini kullanacaksan [içerik paketi şablonunu](../examples/passenger-pack/) profilinin `resourcepacks` dizinine kopyala. ZIP kullanırsan `pack.mcmeta` ile `assets/` arşivin kökünde olsun. Şablon boş gelir. Otomatik harita için ayrıca görsel gerekmez.
+4. Paketi Minecraft'ta etkinleştir. Dosyaları değiştirdikten sonra **F3+T** ile kaynakları yenile. Çok oyunculuda her istemci aynı görsellere erişebilmeli.
+5. MTR panosunda depoyu aç. Depoya bağlı bir park hattının (siding) hız ve ivme ayarlarına gir. Araç seçme düğmesinin yanındaki **Passenger Information** düğmesine bas. Dar ekranlarda **Passengers** veya **PIS** yazar.
+6. **Route Map → Mode Automatic → Paper** seç. Depoya en az bir rota ata. **Preview** ile haritayı kontrol et, **Back** ile dön ve **Save** düğmesine bas. Araç hareket etmeden önce ilk rotanın görünmesi gerekir.
+
+## 2. Rota tabelası
+
+| İstenen sonuç | Ayar | Beklenen davranış |
+| --- | --- | --- |
+| Seferi otomatik takip et | **Automatic** | Araç yön veya rota değiştirdiğinde harita aktif rotayı izler. |
+| Depoda da haritayı göster | **Automatic → Paper** | Kalkıştan önce deponun ilk rotası görünür. |
+| Sefer başlayınca ekranı aç | **Automatic → Digital** | Depoda ekran siyahtır. **Progress** geçilen durakları soluk gösterir. |
+| Tek rota sabitle | **Manual → Select routes** | MTR listesinden bir rota seç. Karşı yön bulunursa **Switch direction** ile değiştir. |
+| Birden fazla hat çiz | **Multiple → Select routes** | En fazla dört rota seç. **Rotate line order** ile sıralamayı değiştir. |
+| Hazır çizim kullan | **Custom PNG** | Seçtiğin 9:1 PNG haritayı gösterir. **Mode** ile otomatiğe dönebilirsin. |
+| Haritayı kapat | **Off** | Tabelada rota çizilmez. |
+
+**T4 örneği.** Gidiş ve dönüş aynı hat numarasını taşıyor ve istasyon dizileri birbirinin tam tersiyse ikisini birlikte seçtiğinde tek çizgi görünür. Araç aktif yönü kullanır. Gerçek çatallarda ortak MTR peronları birleşir. Aynı istasyonda farklı peron kullanan ayrı hatlar yan yana çizilir.
+
+**Direction** çizimin okuma yönünü değiştirir. **Badge** daire, kapsül veya kapalı seçeneklerini sunar. **Labels** tek hat üzerindeki adların yerini, **Font** yazı boyutunu, **Transfers** aktarma işaretlerini ayarlar. **Next route** önizlemedeki rotayı değiştirir.
+
+## 3. Multimedya ve afişler
+
+### Multimedia
+
+1. **Display** seçeneğini aç. **GIF playlist** içinde bir GIF'in üzerine gelerek büyüt, tıklayarak listeye ekle. Köşedeki sayı oynatma sırasıdır. Aynı öğeye tekrar tıklarsan listeden çıkar.
+2. **Preview → Restart** ile açılışı izle. **Boot** açıkken NO SIGNAL, Searching TX, Check TX, Linux günlüğü ve SDDM giriş ekranı görünür. Ekrandaki kullanıcı **USER**, oturum **Plasma (X11)** olarak gösterilir.
+3. Liste doluysa SDDM üç saniye görünür. Her GIF başlamadan önce ekran 200 ms kararır. Her biri son karesine kadar oynar. Tek GIF kesintisiz döner. **Boot** kapalıyken de üç saniyelik giriş ekranı korunur.
+4. **SDDM wallpaper** giriş ekranının PNG arka planını seçer. Oynatma listesi yalnızca GIF kabul eder. Eski kayıtlardaki PNG öğeleri atlanır. Liste boşsa ekran SDDM'de kalır.
+
+### Posters
+
+- Aynı ölçüdeki tüm panolara tek görsel atamak için boyut grubunu seç. **Individual** tek bir vagon ve panoyu seçmeni sağlar.
+- **Fit** tüm görseli oranını koruyarak sığdırır. Boşluklarda panelin özgün dokusu görünür. **Stretch** görseli esnetir. **Crop** ortadan kırpar. **Resize all** tüm diziyi, **Resize** açık grubu veya tek panoyu etkiler.
+- **Image pool** içinde dağıtılacak PNG'leri seç. **Back → Randomize all → Save** ile dağıtımı kaydet. Aynı havuzdaki her görsel bir kez kullanılana kadar tekrar yapılmaz. **Clear** boş panelin görünümünü geri getirir.
+
+## 4. Hazır ayar kaydetme
+
+**General** sekmesinde bir ad yazıp **Save preset** düğmesine bas. Aynı adı tekrar kullanırsan üzerine yazmak için ikinci kez basman gerekir. Başka bir depoda **Load preset** ile yükle, önizlemeyi kontrol et ve **Save** ile uygula.
+
+Hazır ayarlar istemcide `config/emtra/passenger-presets/` altında tutulur. Dosyalar görsellerin kaynak kimliklerini saklar. Başka bir dünyaya taşırken rota kimliklerini, vagon sırasını ve araç modelini yeniden kontrol et.
+
+## 5. Dil modelleri ve araçlar için dosya biçimleri
+
+Tüm yollar Minecraft profilinin köküne veya tabloda belirtildiği gibi kaynak paketi köküne göredir. Kaynak kimliği oluştururken `assets/emtra/` önekini `emtra:` ile değiştir. Dosya uzantısını koru. Dosya adlarında küçük İngilizce harf, rakam, alt çizgi veya tire kullan.
+
+| Kullanım | Paket içindeki örnek dosya | JSON alanı |
+| --- | --- | --- |
+| Rota haritası | `assets/emtra/route_maps/custom/t4.png` | `map` |
+| Açılış arka planı | `assets/emtra/multimedia/wallpapers/gece.png` | `wallpaper` |
+| GIF oynatma listesi | `assets/emtra/multimedia/media/tanitim.gif` | `media` |
+| Afiş | `assets/emtra/posters/portrait/duyuru.png` | `posters` veya `posterPool` |
+
+Aşağıdaki JSON'u `config/emtra/passenger-presets/Sefer.json` olarak kaydedebilirsin. Örnek, depodaki rotayı otomatik izler ve yukarıdaki GIF'i kullanır. Görseli paketine ekle veya `media` alanını boş dizi yap. Hazır ayar dosyasını UTF-8 olarak yaz. Adı 1–48 karakter arasında tut. Harf, rakam, boşluk, alt çizgi ve tire kullanılabilir.
+
+```json
+{
+  "enabled": true,
+  "mode": "AUTO",
+  "routes": [],
+  "digital": true,
+  "progress": true,
+  "badges": true,
+  "roundBadge": true,
+  "alternating": true,
+  "font": 100,
+  "screen": true,
+  "boot": true,
+  "seconds": 20,
+  "ips": 2,
+  "brightness": 100,
+  "media": ["emtra:multimedia/media/tanitim.gif"],
+  "posters": {},
+  "posterSizing": {}
+}
+```
+
+| Alan | Tür ve geçerli değerler |
+| --- | --- |
+| `mode` | `AUTO`, `MANUAL`, `MULTIPLE`, `IMAGE`, `OFF`. Özel PNG için `IMAGE` ile `map` alanını birlikte kullan. |
+| `routes` | En fazla dört sayısal MTR rota kimliği. `MANUAL` için bir kimlik kullan. 64 bit tamsayıları yuvarlama. Rota numarası T4, kimlik yerine geçmez. |
+| `digital`, `progress`, `reverse`, `transfers` | JSON boolean. `progress` dijital panoda çalışır. |
+| `font`, `seconds`, `ips`, `brightness` | Sırasıyla 60–140, 5–60, 0–3 ve 10–100 aralığında tamsayılar. `seconds` açılış süresini belirler. |
+| `media` | Sıralı GIF kimlikleri dizisi. Sabit öğe limiti yoktur. Oynatma süresi GIF'ten gelir. |
+| `posterPool` | `null` tüm afişleri, `[]` boş havuzu, PNG kimlikleri dizisi seçili havuzu belirtir. Dağıtımı **Randomize all** yapar. |
+| `posters`, `posterSizing` | Aynı panel anahtarını kullanan iki nesne. Birincisi PNG kimliğini, ikincisi `FIT`, `STRETCH` veya `CROP` değerini saklar. Varsayılan `FIT`. |
+
+Panel anahtarı `<sıfırdan başlayan vagon indeksi>/<küçük harfli araç kimliği>/<yüzey kimliği>` biçimindedir. Örneğin ilk vagonda `0/demo_car/sframe_L_01`. Kimlikleri aracın yüzey dosyasından veya oyunda kaydedilen bir hazır ayardan al. Rota kimlikleri bilinmiyorsa `AUTO` kullan veya kullanıcıdan rota seçmesini iste.
+
+## 6. Araç paketi için yüzey tanımı
+
+Araç paketi zaten yüzey tanımı içeriyorsa bu adımı atla. Yeni bir araç için paket kökünde `assets/mtr/emtra/demo_surfaces.json` oluştur. Aşağıdaki örnek tek bir afiş yüzeyinin veri yapısını gösterir. `demo_car`, `poster_left`, doku yolu, atlas bölgesi ve köşeler örnek değerlerdir. Bunları modelden ölçülen gerçek değerlerle değiştir.
+
+```json
+{
+  "version": 1,
+  "unitsPerBlock": 16,
+  "texture": "mtr:textures/vehicle/demo_car.png",
+  "vehicles": {
+    "demo_car": {
+      "groupPositions": { "SFRAME": ["poster_left"] }
+    }
+  },
+  "surfaces": [
+    {
+      "id": "sframe_L_01",
+      "kind": "SFRAME",
+      "group": "SFRAME",
+      "face": "west",
+      "sizePx": [24, 16],
+      "atlasXYWH": [0, 0, 24, 16],
+      "cornersTL_TR_BR_BL": [[16, 32, 12], [16, 32, -12], [16, 16, -12], [16, 16, 12]]
+    }
+  ]
+}
+```
+
+- `kind` için güzergâhta `LINEDEST`, multimedya ekranında `PINFO`, afişte `SFRAME` kullan. Römork afişlerinde grup `SFRAME_TRAILER` olabilir. Tür yine `SFRAME` kalır.
+- MTR modelinde içerik grubunu çerçeveden ayır. İlk Blockbench modelinde her içerik parçası `NORMAL` tipinde olmalı. Tek grup, tek konum kimliği ve sıfır konum kayması kullan. Doku, grup ve konum kimliklerini birebir eşleştir.
+- Her yüzeye benzersiz bir `id` ver. Köşeleri yolcunun baktığı yönden sol üst, sağ üst, sağ alt, sol alt sırasıyla Blockbench birimlerinde yaz. Afişin `atlasXYWH` alanı boş panelin atlas üzerindeki x, y, genişlik ve yüksekliğini piksel olarak verir.
+
+## 7. Sorun giderme
+
+| Belirti | Kontrol |
+| --- | --- |
+| Passenger Information düğmesi yok | Park hattının bir depoya bağlı olduğunu kontrol et. Hız ayarlarında **Passengers** veya **PIS** yazısını ara. |
+| Afiş listesi boş | Araç kimliğini, yüzey tanımını, doku yolunu ve `SFRAME` konumunu kontrol et. |
+| GIF listesi boş | Kaynak paketini etkinleştir. Gerçek GIF dosyasının `multimedia/media/` altında olduğunu kontrol et ve **F3+T** kullan. |
+| GIF açılmıyor | Tuval ve her kare en fazla 4.194.304 piksel olabilir. 640 × 360 önerilir. Uzun GIF'lerde çözünürlük belleğe göre düşürülür. |
+| Ekran depoda siyah | Multimedya ve dijital rota ekranı seferle açılır. Depoda harita için **Paper** seç. |
+| Uzakta ekran görünmüyor | Multimedya ve dijital rota için sınır kamera ile vagon merkezi arasında 64 bloktur. Merkez kameranın 18 bloktan fazla gerisindeyken de ekran atlanır. Kâğıt harita ve afişler aracın çizim mesafesini kullanır. |
+| Başka oyuncu görselleri göremiyor | İstemcilerin aynı kaynak kimliklerine sahip dosyaları yüklediğini doğrula. **Save** ile depoya uygulandığını kontrol et. |
+
+Alanların güncel karşılıkları için [PassengerSettings.java](../src/main/java/com/egehew/emtra/passenger/PassengerSettings.java), [SurfaceLayout.java](../src/main/java/com/egehew/emtra/passenger/SurfaceLayout.java) ve [örnek paket](../examples/passenger-pack/README.md) dosyalarına bakabilirsin.

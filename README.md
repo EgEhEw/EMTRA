@@ -2,6 +2,14 @@
 
 EMTRA (EgEhEs MTR Addon) is an addon mod for Minecraft Transit Railway (MTR 4.x) that introduces dynamic alternate platform routing, real-time arrival tracking for Passenger Information Display Systems (PIDS), and improved traffic management for complex rail networks.
 
+## New in 1.5.0 — Onboard passenger information
+
+Configure route maps, GIF playlists and posters for every train in a depot from the MTR siding editor. Paper maps are visible before departure. Digital screens follow the active service and can show journey progress. Vehicle packs define the display surfaces, and players can supply their own media through resource packs.
+
+- [Türkçe kullanım kılavuzu ve yapay zekâlar için JSON örnekleri](docs/passenger-information.tr.md)
+- [Resource pack template for Minecraft 1.20.1](examples/passenger-pack/)
+- [Passenger Information settings](#passenger-information-150)
+
 ## Overview
 
 In busy railway and transit networks built with Minecraft Transit Railway, stations with shared lines or high train frequencies can experience congestion when multiple trains arrive at the same station simultaneously. EMTRA allows railway operators to configure alternate platforms for any station stop. When an approaching train detects that its primary scheduled platform is occupied or signal-blocked, it dynamically reroutes to an available alternate platform.
@@ -157,3 +165,13 @@ It compiles all common and Forge sources, packages the loader metadata and resou
 ## License
 
 This project is licensed under the MIT License. See the LICENSE file for details.
+
+## Passenger Information (1.5.0)
+
+Open the MTR siding editor (speed and acceleration settings) and choose **Passenger Information** (or **Passengers** / **PIS** on narrow screens). Choose up to four routes, a custom map, boot settings and optional media. **Save** updates the entire depot and returns to the siding editor. The [resource pack template](examples/passenger-pack/README.md) lists supported media paths and limits. The route picker uses MTR's native dual list. In **Automatic** mode both panel types follow the active route. Paper maps show the first assigned depot route before departure. Digital maps turn on at dispatch and optionally show progress. **Next route** cycles the preview through assigned services. The diagram uses MTR line colors and Noto Sans SemiBold. Opposite directions with the same line number and fully reversed station order share one path, even with different return platforms. The active direction takes priority. With one such route selected manually, **Switch direction** selects its counterpart. Different platforms at a station stay aligned on separate lines. Branches keep their own stops under one badge. Single lines default to alternating labels. Choose a circular or capsule badge, or hide it.
+
+The Posters tab groups SFRAME slots by exact width and height across the current train. Click a size to assign one PNG to the group or choose **Individual** for a single slot. **Image pool** selects eligible images for **Randomize all**. Each shuffle uses every eligible image before repeating. Save stores both the pool and the resulting assignments. Each assignment uses the car index, vehicle ID and surface ID. Use **Resize all** for the current train or **Resize** in the picker for a size group or a single panel. **Fit** (default) preserves the whole image and fills the margins with the original panel texture. **Stretch** scales both axes to fill the frame. **Crop** keeps the centered crop. The preview and vehicle share the same layout. Randomizing preserves sizing choices. Missing images restore the frame's original atlas region. Save reusable local settings under General. Presets live in `config/emtra/passenger-presets/`. Loading a preset only changes the draft until Save is pressed. Playlists have no fixed item count.
+
+The gallery shows PNGs for posters, maps and login wallpapers. Multimedia playlists accept GIFs only. Existing playlists skip PNG entries. Hover to enlarge, click to select. Numbered markers indicate playlist order. The multimedia boot sequence shows receiver status, Linux startup and the SDDM login with Plasma (X11). A populated playlist begins after three seconds of SDDM. Each GIF plays through its last frame before the next item starts. Long animations scale down to fit the decoded pixel budget. The screen goes black for 200 ms before each GIF. A single looping GIF has this transition only on entry. Empty playlists stay on the login screen. Animated media uses one reusable texture per playback clock. Cars share the train’s map and screen within a frame. Paper maps use the same bright render layer as digital maps. Posters and paper maps stay visible for the full vehicle draw distance. Multimedia and digital maps are skipped when the car center is more than 64 blocks away or more than 18 blocks behind the camera.
+
+Vehicle packs provide version 1 manifests under `assets/mtr/emtra/*_surfaces.json`. The first Blockbench model must use separate NORMAL content groups named LINEDEST, PINFO, SFRAME or SFRAME_TRAILER with one zero-offset position each. The renderer matches texture, group and position ID, applies the model Y offset and MTR flipped positions, and keeps the surrounding frame geometry in the original mesh. Poster records need a unique id, group, face, sizePx, and atlasXYWH in actual texture pixels. Each surface supplies passenger-facing `cornersTL_TR_BR_BL` in Blockbench units (16 per block). Assign the same MTR platform to both routes where they should join.

@@ -10,6 +10,9 @@ parser.add_argument('--mtr-jar', type=Path)
 parser.add_argument('--libraries', type=Path, help='Optional launcher libraries directory for offline dependencies')
 parser.add_argument('--magic-jar', type=Path, help='Optional MAGIC jar for compatibility bytecode checks')
 parser.add_argument('--fangsu-jar', type=Path, help='Optional FangSu jar for the replacement door scan checks')
+parser.add_argument('--abb-pack', type=Path, help='Optional ABB zip with version 1 surface manifest')
+parser.add_argument('--poster-pack', type=Path, help='Optional EMTRA multimedia sample pack for GIF integration checks')
+parser.add_argument('--previews', type=Path, help='Optional folder for passenger display previews')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 cache = Path.home() / '.gradle/caches/modules-2/files-2.1'
@@ -33,12 +36,16 @@ mtr = args.mtr_jar or cached('maven.modrinth', 'minecraft-transit-railway', 'FAB
 jars = [mtr, cached('org.spongepowered', 'mixin', '0.8.5'),
         cached('com.google.code.findbugs', 'jsr305', '3.0.2'),
         cached('org.apache.logging.log4j', 'log4j-api', '2.19.0')]
+jars += [cached('io.netty', artifact, '4.1.82.Final') for artifact in ['netty-buffer', 'netty-common']]
 jars += [cached('org.ow2.asm', artifact, '9.7.1') for artifact in ['asm', 'asm-tree', 'asm-analysis']]
 # These sources use MTR and Mixin without needing Minecraft's mapped client classes.
 source_root = root / 'src/main/java/com/egehew/emtra'
 excluded_mixins = {'DashboardScreenMixin.java', 'BlockSignalBaseMixin.java', 'BlockSignalBaseUseMixin.java', 'ItemBrushSignalMixin.java'}
 sources = [p for package in ['compat', 'data', 'duck', 'mixin', 'signal'] for p in (source_root / package).glob('*.java')
            if p.name not in excluded_mixins]
+sources += [source_root / 'passenger' / (name + '.java') for name in
+            ('PassengerData', 'PassengerSettings', 'PassengerPresets', 'SurfaceLayout', 'PassengerDisplay', 'RouteDiagram', 'MediaClip')]
+sources += [root / 'tests/PassengerChecks.java', root / 'tests/AbbSurfaceChecks.java']
 sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java',
             source_root / 'render/JcmCulledSoundPatch.java', source_root / 'render/JcmPidsCache.java',
             source_root / 'render/RolledQuadCache.java', source_root / 'render/DoorLoopPatch.java', source_root / 'render/MetropolisDoorPatch.java',
@@ -52,6 +59,15 @@ with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
     classpath = ':'.join(str(jar.resolve()) for jar in jars)
     subprocess.run(['javac', '-proc:none', '--release', '17', '-cp', classpath, '-d', directory,
                     *map(str, sources), str(root / 'tests/RegressionChecks.java')], check=True)
-    subprocess.run(['java', '-cp', directory + ':' + classpath, 'RegressionChecks',
+    subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath, 'RegressionChecks',
                     str(args.magic_jar.resolve()) if args.magic_jar else '',
                     *([str(args.fangsu_jar.resolve())] if args.fangsu_jar else [])], cwd=directory, check=True)
+
+    if args.abb_pack:
+        subprocess.run(['java', '-cp', directory + ':' + classpath, 'AbbSurfaceChecks',
+                        str(args.abb_pack.resolve())], cwd=directory, check=True)
+    if args.previews:
+        args.previews.mkdir(exist_ok=True, parents=True)
+        subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath,
+                        'PassengerChecks', str(args.previews.resolve()),
+                        *([str(args.poster_pack.resolve())] if args.poster_pack else [])], cwd=directory, check=True)

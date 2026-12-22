@@ -13,6 +13,8 @@
     "DataSyncSignalMixin",
     "DepotMixin",
     "DepotSchemaMixin",
+    "PassengerDataMixin",
+    "PassengerVehicleMixin",
     "RailSignalMixin",
     "RoutePlatformDataMixin",
     "RoutePlatformDataSchemaMixin",
