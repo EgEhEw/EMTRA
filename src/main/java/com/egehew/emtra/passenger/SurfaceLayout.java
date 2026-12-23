@@ -48,6 +48,8 @@ public final class SurfaceLayout {
 		return List.of(image);
 	}
 
+	public record Plane(float[] xyz,float tilt) {}
+
 	public record Face(String id,String kind,int width,int height,float[] xyz,UV original) {
 		public float[] vertices(UV bounds) {
 			if (UV.FULL.equals(bounds)) return xyz;
@@ -65,12 +67,45 @@ public final class SurfaceLayout {
 			return result;
 		}
 
+		// Move the transparent overlays along the face normal to prevent depth flicker on inclined displays.
+		public float[] overlay(UV bounds,float distance) {
+			float[] result=vertices(bounds);
+			if (result==xyz) result=xyz.clone();
+			float[] normal=new float[3];
+			double length=0;
+			for (int i=0;i<3;i++) {
+				int j=(i+1)%3,k=(i+2)%3;
+				normal[i]=(xyz[j+3]-xyz[j])*(xyz[k+9]-xyz[k])-(xyz[k+3]-xyz[k])*(xyz[j+9]-xyz[j]);
+				length+=normal[i]*normal[i];
+			}
+			if (length>0) {
+				float scale=(float)(distance/Math.sqrt(length));
+				for (int i=0;i<12;i++) result[i]+=scale*normal[i%3];
+			}
+			return result;
+		}
+
+		// MTR takes an axis direction as the normal. Undo the panel tilt once
+		// here, then restore it with the render matrix so the normal tilts too.
+		public Plane paperPlane() {
+			float dx=xyz[9]-xyz[0],dy=xyz[1]-xyz[10];
+			if (dx==0 || dy<=0) return new Plane(xyz,0);
+			float angle=(float)Math.atan2(dx,dy);
+			double c=Math.cos(angle),s=Math.sin(angle);
+			float[] flat=xyz.clone();
+			for (int i=0;i<flat.length;i+=3) {
+				flat[i]=(float)(c*xyz[i]+s*xyz[i+1]);
+				flat[i+1]=(float)(c*xyz[i+1]-s*xyz[i]);
+			}
+			return new Plane(flat,angle);
+		}
+
 		public boolean poster() { return kind.equals("SFRAME"); }
 
 		// Printed signs belong to the same interior layer as their frame, even
 		// while empty or using a custom PNG. Only powered screens emit light.
 		public boolean emissive(PassengerSettings settings) {
-			return kind.equals("PINFO") || kind.equals("LINEDEST") && settings.digital;
+			return kind.equals("PINFO") || kind.equals("LINEDEST") && settings.digitalMap();
 		}
 
 		public boolean visible(PassengerSettings settings,boolean screensVisible) {
@@ -80,13 +115,19 @@ public final class SurfaceLayout {
 			return car+"/"+vehicle.toLowerCase(Locale.ROOT)+"/"+id;
 		}
 		public String label(int car) {
-			return "Car "+(car+1)+"   "+id.replace("sframe_","").replace('_',' ')+"   "+width+" × "+height;
+			return "Car "+(car+1)+"   "+id.replace("sframe_","").replace("pinfo_","").replace('_',' ')+"   "+width+" × "+height;
 		}
 	}
 	public record Size(int width,int height) {
 		@Override public String toString() { return width+" × "+height; }
 	}
-	public record Slot(String key,String label,int width,int height,String atlas,UV original) {
+	public record Slot(String key,String label,int width,int height,String atlas,UV original,int car,String vehicle,String face) {
+		public String position() {
+			String name=face.replaceFirst("(?i)^pinfo_","");
+			if (name.matches("[LlRr]_[0-9]+")) return (name.toUpperCase(Locale.ROOT).startsWith("L") ? "Left " : "Right ")+name.substring(2);
+			return name.replace('_',' ');
+		}
+		public String screenName() { return "Car "+(car+1)+" / "+position(); }
 		public Size size() { return new Size(width,height); }
 	}
 
@@ -148,12 +189,13 @@ public final class SurfaceLayout {
 		return layout;
 	}
 
-	public List<Slot> slots(List<String> cars) {
+	public List<Slot> slots(List<String> cars) { return slots(cars,"SFRAME"); }
+	public List<Slot> slots(List<String> cars,String kind) {
 		List<Slot> slots=new ArrayList<>();
 		for (int i=0;i<cars.size();i++) {
 			String vehicle=cars.get(i);
 			for (Key key:vehicles.getOrDefault(vehicle,List.of())) for (Face face:parts.get(key)) {
-				if (face.poster()) slots.add(new Slot(face.key(vehicle,i),face.label(i),face.width,face.height,key.texture,face.original));
+				if (face.kind.equals(kind)) slots.add(new Slot(face.key(vehicle,i),face.label(i),face.width,face.height,key.texture,face.original,i,vehicle,face.id));
 			}
 		}
 		return slots;

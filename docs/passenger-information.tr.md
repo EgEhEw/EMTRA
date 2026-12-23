@@ -20,12 +20,17 @@ Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk 
 | Seferi otomatik takip et | **Automatic** | Araç yön veya rota değiştirdiğinde harita aktif rotayı izler. |
 | Depoda da haritayı göster | **Automatic → Paper** | Kalkıştan önce deponun ilk rotası görünür. |
 | Sefer başlayınca ekranı aç | **Automatic → Digital** | Depoda ekran siyahtır. **Progress** geçilen durakları soluk gösterir. |
+| Betikle çiz | **Panel → Scripted → Select route script** | Geniş ekranda paket içindeki rota betiğini çalıştırır. |
 | Tek rota sabitle | **Manual → Select routes** | MTR listesinden bir rota seç. Karşı yön bulunursa **Switch direction** ile değiştir. |
-| Birden fazla hat çiz | **Multiple → Select routes** | En fazla dört rota seç. **Rotate line order** ile sıralamayı değiştir. |
-| Hazır çizim kullan | **Custom PNG** | Seçtiğin 9:1 PNG haritayı gösterir. **Mode** ile otomatiğe dönebilirsin. |
+| Birden fazla hat çiz | **Manual → Select routes** | En fazla dört rota seç. **Rotate line order** ile sıralamayı değiştir. |
+| Hazır çizim kullan | **PNG → Select PNG** | Galeriden bir PNG seç ve **Resize** ile yerleşimi ayarla. 9:1 görseller panoyu tam kaplar. |
 | Haritayı kapat | **Off** | Tabelada rota çizilmez. |
 
-**Paper** modunda boş tabela, rota haritası ve önizleme aynı zemin rengini kullanır. Rengi değiştirmek için kaynak paketine düz renkli bir `assets/emtra/textures/passenger/paper.png` ekle. EMTRA yükleme sırasında ortadaki pikseli okur ve parlamayı azaltmak için en parlak kanalı 217/255 ile sınırlar. Araç içinde MTR, boş tabelaya ve basılı haritaya kabin gölgelendirmesini uygular. Bu yüzden kağıt, depodaki önizlemeden daha koyu görünebilir. **Custom PNG** seçildiğinde de **Paper** kabin ışığını, **Digital** ekran ışığını kullanır.
+**Paper** modunda her tabela kendi boş `LINEDEST` yüzeyindeki rengi ve deseni kullanır. Rota aynı zemine çizilir. Rengi değiştirmek için etkin araç paketinin `texture` alanında belirtilen PNG’de ilgili yüzeyin `atlasXYWH` bölgesini boya. Paketi kaydedip **F3+T** ile yeniden yükle. Önizleme, dizideki ilk rota tabelasını gösterir. Araçta kabin ışığı ve tabelanın eğimi görünen tonu etkiler.
+
+**PNG** sabit bir kâğıt panodur. **Fit** görselin tamamını ortalar ve kenarlarda aracın boş pano dokusunu korur. **Stretch** görseli pano boyutlarına esnetir. **Crop** oranı koruyarak ortadan kırpar. Rota seçimi ve yazı ayarları bu modda gizlenir.
+
+**Digital** kendi ekran zeminini kullanır. Tanımlı bir doku bölgesi bulunmayan veya tamamen saydam olan kağıt panolarda EMTRA, `assets/emtra/textures/passenger/paper.png` dosyasını yedek zemin olarak kullanır.
 
 **T4 örneği.** Gidiş ve dönüş aynı hat numarasını taşıyor ve istasyon dizileri birbirinin tam tersiyse ikisini birlikte seçtiğinde tek çizgi görünür. Araç aktif yönü kullanır. Gerçek çatallarda ortak MTR peronları birleşir. Aynı istasyonda farklı peron kullanan ayrı hatlar yan yana çizilir.
 
@@ -36,9 +41,13 @@ Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk 
 ### Multimedia
 
 1. **Display** seçeneğini aç. **GIF playlist** içinde bir GIF'in üzerine gelerek büyüt, tıklayarak listeye ekle. Köşedeki sayı oynatma sırasıdır. Aynı öğeye tekrar tıklarsan listeden çıkar.
-2. **Preview → Restart** ile açılışı izle. **Boot** açıkken NO SIGNAL, Searching TX, Check TX, Linux günlüğü ve SDDM giriş ekranı görünür. Ekrandaki kullanıcı **USER**, oturum **Plasma (X11)** olarak gösterilir.
-3. Liste doluysa SDDM üç saniye görünür. Her GIF başlamadan önce ekran 200 ms kararır. Her biri son karesine kadar oynar. Tek GIF kesintisiz döner. **Boot** kapalıyken de üç saniyelik giriş ekranı korunur.
-4. **SDDM wallpaper** giriş ekranının PNG arka planını seçer. Oynatma listesi yalnızca GIF kabul eder. Eski kayıtlardaki PNG öğeleri atlanır. Liste boşsa ekran SDDM'de kalır.
+2. **System** ile açılış görünümünü seç. **Preview → Restart** açılışı baştan oynatır. **Boot** açıkken NO SIGNAL, Searching TX ve Check TX evrelerinden sonra seçtiğin sistem görünür.
+3. **Linux** altında **Bootloader** düğmesiyle **systemd-boot** (varsayılan) veya **GRUB** seç. Geri sayımdan sonra Linux günlüğü ve **USER** hesabının **Plasma (X11)** giriş ekranı görünür. **SDDM wallpaper** giriş arka planını değiştirir.
+4. **Windows XP** hareketli yükleme çubuğunu, **Windows 10** dönen noktaları gösterir. Yalnız Windows 10’da isteğe bağlı **Activation watermark** bulunur. Açılış tamamlanınca “Activate Windows” ve “Go to Settings to activate Windows.” yazıları sabit çözünürlükte sağ altta görünür. Siyah geçişlerde de görünür kalır.
+5. **Screens** ile vagon seçiciyi aç. **All screens** ortak içeriği düzenler. Vagonu oklarla değiştir, **Left** veya **Right** ekranına tıkla. **GIF playlist** ile oynatma listesini, **Script** ile animasyon betiğini ayarla. Tekil ekranı ortak ayara döndürmek için **Use shared content** seç. **Preview** seçtiğin ekranı büyütür. ABB modelinde ekranı araç içindeki çerçevesiyle karşıdan görürsün.
+6. Oynatma listesi ve betik boşsa giriş ekranı açık kalır. İçerik varsa **Boot** kapalıyken bile giriş ekranı üç saniye görünür. Her GIF başlamadan önce ekran 200 ms kararır. Her biri son karesine kadar oynar. Tek GIF kesintisiz döner. Eski kayıtlardaki PNG öğeleri atlanır.
+
+[Betik kılavuzunda](passenger-scripts.tr.md) dosya yolları, durak verileri, animasyon komutları ve yerel sandbox izinleri açıklanmıştır.
 
 ### Posters
 
@@ -61,6 +70,8 @@ Tüm yollar Minecraft profilinin köküne veya tabloda belirtildiği gibi kaynak
 | Rota haritası | `assets/emtra/route_maps/custom/t4.png` | `map` |
 | Açılış arka planı | `assets/emtra/multimedia/wallpapers/gece.png` | `wallpaper` |
 | GIF oynatma listesi | `assets/emtra/multimedia/media/tanitim.gif` | `media` |
+| Rota betiği | `assets/emtra/route_maps/scripts/line_stops.js` | `routeScript` |
+| Multimedya betiği | `assets/emtra/multimedia/scripts/next_station.js` | `script` |
 | Afiş | `assets/emtra/posters/portrait/duyuru.png` | `posters` veya `posterPool` |
 
 Aşağıdaki JSON'u `config/emtra/passenger-presets/Sefer.json` olarak kaydedebilirsin. Örnek, depodaki rotayı otomatik izler ve yukarıdaki GIF'i kullanır. Görseli paketine ekle veya `media` alanını boş dizi yap. Hazır ayar dosyasını UTF-8 olarak yaz. Adı 1–48 karakter arasında tut. Harf, rakam, boşluk, alt çizgi ve tire kullanılabilir.
@@ -78,6 +89,9 @@ Aşağıdaki JSON'u `config/emtra/passenger-presets/Sefer.json` olarak kaydedebi
   "font": 100,
   "screen": true,
   "boot": true,
+  "bootStyle": "LINUX",
+  "bootloader": "SYSTEMD",
+  "activation": false,
   "seconds": 20,
   "ips": 2,
   "brightness": 100,
@@ -89,8 +103,13 @@ Aşağıdaki JSON'u `config/emtra/passenger-presets/Sefer.json` olarak kaydedebi
 
 | Alan | Tür ve geçerli değerler |
 | --- | --- |
-| `mode` | `AUTO`, `MANUAL`, `MULTIPLE`, `IMAGE`, `OFF`. Özel PNG için `IMAGE` ile `map` alanını birlikte kullan. |
-| `routes` | En fazla dört sayısal MTR rota kimliği. `MANUAL` için bir kimlik kullan. 64 bit tamsayıları yuvarlama. Rota numarası T4, kimlik yerine geçmez. |
+| `mode` | `AUTO`, `MANUAL`, `IMAGE`, `OFF`. Eski `MULTIPLE` kayıtları `MANUAL` olarak yüklenir. Özel PNG için `IMAGE` ile `map` alanını birlikte kullan. |
+| `routes` | `MANUAL` için bir ile dört arasında sayısal MTR rota kimliği kullan. 64 bit tamsayıları yuvarlama. Rota numarası T4, kimlik yerine geçmez. |
+| `map`, `mapSizing` | `IMAGE` için örneğin `emtra:route_maps/custom/t4.png` ve `FIT` (varsayılan), `STRETCH` veya `CROP`. |
+| `bootStyle`, `activation` | `LINUX` (varsayılan), `WINDOWS_XP` veya `WINDOWS_10`. `activation` yalnızca Windows 10 filigranını yönetir. Varsayılan `false`. |
+| `bootloader` | `SYSTEMD` (varsayılan) veya `GRUB`. Eski `bootStyle` değeri `GRUB` olan kayıtlar Linux ve GRUB olarak yüklenir. |
+| `scripted`, `routeScript` | Scripted panel için `scripted` alanını `true`, `routeScript` alanını örneğin `emtra:route_maps/scripts/line_stops.js` yap. |
+| `script`, `screens` | Ortak multimedya betiğinin kimliği ve tekil ekran ayarları. Örnek `"screens":{"0/abb_sgp/pinfo_R_01":{"media":[],"script":"emtra:multimedia/scripts/next_station.js"}}`. |
 | `digital`, `progress`, `reverse`, `transfers` | JSON boolean. `progress` dijital panoda çalışır. |
 | `font`, `seconds`, `ips`, `brightness` | Sırasıyla 60–140, 5–60, 0–3 ve 10–100 aralığında tamsayılar. `seconds` açılış süresini belirler. |
 | `media` | Sıralı GIF kimlikleri dizisi. Sabit öğe limiti yoktur. Oynatma süresi GIF'ten gelir. |
@@ -129,7 +148,7 @@ Araç paketi zaten yüzey tanımı içeriyorsa bu adımı atla. Yeni bir araç i
 
 - `kind` için güzergâhta `LINEDEST`, multimedya ekranında `PINFO`, afişte `SFRAME` kullan. Römork afişlerinde grup `SFRAME_TRAILER` olabilir. Tür yine `SFRAME` kalır.
 - MTR modelinde içerik grubunu çerçeveden ayır. İlk Blockbench modelinde her içerik parçası `NORMAL` tipinde olmalı. Tek grup, tek konum kimliği ve sıfır konum kayması kullan. Doku, grup ve konum kimliklerini birebir eşleştir.
-- Her yüzeye benzersiz bir `id` ver. Köşeleri yolcunun baktığı yönden sol üst, sağ üst, sağ alt, sol alt sırasıyla Blockbench birimlerinde yaz. Afişin `atlasXYWH` alanı boş panelin atlas üzerindeki x, y, genişlik ve yüksekliğini piksel olarak verir.
+- Her yüzeye benzersiz bir `id` ver. Köşeleri yolcunun baktığı yönden sol üst, sağ üst, sağ alt, sol alt sırasıyla Blockbench birimlerinde yaz. Afiş ve rota tabelalarında `atlasXYWH` alanı boş panelin atlas üzerindeki x, y, genişlik ve yüksekliğini piksel olarak verir.
 
 ## 7. Sorun giderme
 

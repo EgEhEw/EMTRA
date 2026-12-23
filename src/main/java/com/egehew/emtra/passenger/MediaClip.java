@@ -32,6 +32,10 @@ public final class MediaClip {
 	public BufferedImage frame(int index) { return frames.get(index); }
 
 	public static MediaClip read(InputStream input, PassengerSettings style) throws IOException {
+		return read(input,new PassengerDisplay.Effects(style.ips,style.brightness));
+	}
+
+	static MediaClip read(InputStream input,PassengerDisplay.Effects style) throws IOException {
 		try (var stream=new MemoryCacheImageInputStream(input)) {
 			var readers=ImageIO.getImageReaders(stream);
 			if (!readers.hasNext()) throw new IOException("Unsupported media");

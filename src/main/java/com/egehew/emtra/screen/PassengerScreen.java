@@ -32,7 +32,7 @@ import java.util.function.IntConsumer;
 /** All depot edits are staged until Save. Presets are client-local snapshots of the draft. */
 public final class PassengerScreen extends MTRScreenBase {
 	private static final String[] TABS={"Route Map","Multimedia","Posters","General"};
-	private static final String[] MODES={"Automatic","Manual","Multiple","PNG","Off"};
+	private static final String[] MODES={"Automatic","Manual","PNG","Off"};
 	private static final String MEDIA="multimedia/media", WALL="multimedia/wallpapers", MAP="route_maps/custom";
 	private final Depot depot;
 	private final Siding siding;
@@ -46,10 +46,20 @@ public final class PassengerScreen extends MTRScreenBase {
 	private long galleryTime;
 	private List<Long> previewIds=List.of();
 	private int previewIndex;
+	private List<String> previewCars=List.of();
 	private final Runnable[] actions=new Runnable[24];
 	private final PassengerSlider[] sliders=new PassengerSlider[4];
 	private TextFieldWidgetExtension nameField;
 	private int tab, used, left, width, page, pages, slotPage;
+	private static final String SCREENS="screens", SCRIPTS=MultimediaScript.FOLDER, ROUTE_SCRIPTS=MultimediaScript.ROUTES;
+	private Slot targetScreen;
+	private List<Slot> screenSlots=List.of();
+	private List<List<Slot>> screenPages=List.of();
+	private Slot previewScreen;
+	private int screenColumn;
+	private boolean confirmReset,returnToScreens;
+	private boolean scriptPicker() { return picker.equals(SCRIPTS) || picker.equals(ROUTE_SCRIPTS); }
+	private String targetKey() { return targetScreen==null ? "" : targetScreen.key(); }
 	private String picker="", selected="", status="", overwrite="";
 	private boolean preview;
 	private long bootTime;
@@ -139,6 +149,7 @@ public final class PassengerScreen extends MTRScreenBase {
 		for (int i=0;i<TABS.length;i++) {
 			int target=i;
 			button(width*i/4,20,width/4-1,TABS[i],tab==i && picker.isEmpty() && !preview && size==null ? null : ()->{
+				returnToScreens=false;
 				tab=target;
 				size=null;
 				slotPage=0;
@@ -148,57 +159,69 @@ public final class PassengerScreen extends MTRScreenBase {
 		}
 		int footer=getHeightMapped()-24;
 		if (preview || !picker.isEmpty()) {
-			button(0,footer,width/3,"Back",this::back);
+			if (!scriptPicker() && !picker.equals(SCREENS)) button(0,footer,width/3,"Back",this::back);
 			if (!picker.isEmpty()) choices(footer);
 			else if (tab==0 && previewIds.size()>1) button(width*2/3,footer,width/3,"Next route",()->previewIndex=(previewIndex+1)%previewIds.size());
 			else if (tab==1) button(width*2/3,footer,width/3,"Restart",()->bootTime=System.currentTimeMillis());
 			return;
 		}
 		if (tab==0) {
-			boolean automatic=s.mode==PassengerSettings.Mode.AUTO;
-			option(0,"Mode  "+MODES[s.mode.ordinal()],()->{
-				s.mode=PassengerSettings.Mode.values()[(s.mode.ordinal()+1)%MODES.length];
-				if (s.mode==PassengerSettings.Mode.MANUAL && s.routes.size()>1) s.routes.subList(1,s.routes.size()).clear();
-			});
-			option(1,(automatic ? "Automatic  " : "Panel  ")+(s.digital ? "Digital" : "Paper"),()->s.digital=!s.digital);
-			option(2,"Direction  "+(s.reverse ? "Left" : "Right"),()->s.reverse=!s.reverse);
-			String count=s.routes.size()+(s.mode==PassengerSettings.Mode.MANUAL ? "/1" : "/4");
-			button(width/2+1,68,width/2-2,automatic ? "Choose manually" : "Select routes ("+count+")",this::chooseRoutes);
-			option(4,"Transfers  "+on(s.transfers),()->s.transfers=!s.transfers);
-			option(5,"Badge  "+(!s.badges ? "Off" : s.roundBadge ? "Circle" : "Capsule"),()->{
-				if (!s.badges) { s.badges=true; s.roundBadge=false; }
-				else if (s.roundBadge) s.badges=false;
-				else s.roundBadge=true;
-			});
-			option(6,"Labels  "+(s.alternating?"Alternate":s.labelsAbove?"Above":"Below"),()->{
-				if (s.alternating) { s.alternating=false; s.labelsAbove=true; }
-				else if (s.labelsAbove) s.labelsAbove=false;
-				else s.alternating=true;
-			});
-			if (automatic) button(width/2+1,112,width/2-2,"Follows active route",null);
-			else if (s.mode==PassengerSettings.Mode.MULTIPLE && s.routes.size()>1)
-				option(7,"Rotate line order",()->Collections.rotate(s.routes,-1));
-			else if (s.routes.size()==1 && (s.mode==PassengerSettings.Mode.MANUAL || s.mode==PassengerSettings.Mode.MULTIPLE)) {
-				long other=PassengerTextures.oppositeRoute(s.routes.get(0));
-				if (other!=0) option(7,"Switch direction",()->s.routes.set(0,other));
+			option(0,"Mode  "+MODES[s.mode.ordinal()],()->s.mode=PassengerSettings.Mode.values()[(s.mode.ordinal()+1)%MODES.length]);
+			if (s.mode==PassengerSettings.Mode.IMAGE) {
+				option(1,s.map.isEmpty() ? "Select PNG" : "PNG  "+s.map.substring(s.map.lastIndexOf('/')+1),()->pick(MAP,s.map));
+				option(2,"Resize  "+s.mapSizing.label,()->s.mapSizing=s.mapSizing.next());
+			} else if (s.mode!=PassengerSettings.Mode.OFF) {
+				boolean automatic=s.mode==PassengerSettings.Mode.AUTO;
+				option(1,"Panel  "+(s.scripted ? "Scripted" : s.digital ? "Digital" : "Paper"),s::cyclePanel);
+				option(2,"Direction  "+(s.reverse ? "Left" : "Right"),()->s.reverse=!s.reverse);
+				String count=s.routes.size()+"/4";
+				button(width/2+1,68,width/2-2,automatic ? "Choose manually" : "Select routes ("+count+")",this::chooseRoutes);
+				option(4,"Transfers  "+on(s.transfers),()->s.transfers=!s.transfers);
+				option(5,"Badge  "+(!s.badges ? "Off" : s.roundBadge ? "Circle" : "Capsule"),()->{
+					if (!s.badges) { s.badges=true; s.roundBadge=false; }
+					else if (s.roundBadge) s.badges=false;
+					else s.roundBadge=true;
+				});
+				option(6,"Labels  "+(s.alternating?"Alternate":s.labelsAbove?"Above":"Below"),()->{
+					if (s.alternating) { s.alternating=false; s.labelsAbove=true; }
+					else if (s.labelsAbove) s.labelsAbove=false;
+					else s.alternating=true;
+				});
+				if (automatic) routeScriptButton(7);
+				else if (s.routes.size()>1)
+					option(7,"Rotate line order",()->Collections.rotate(s.routes,-1));
+				else if (s.routes.size()==1) {
+					long other=PassengerTextures.oppositeRoute(s.routes.get(0));
+					if (other!=0) option(7,"Switch direction",()->s.routes.set(0,other));
+				}
+				sliders[0].show(s.font);
+				if (!automatic && (s.scripted || !s.digital)) routeScriptButton(8);
+				if (s.digital && !s.scripted) option(8,"Progress  "+on(s.progress),()->s.progress=!s.progress);
 			}
-			option(8,"Custom PNG",()->pick(MAP,s.map));
-			sliders[0].show(s.font);
-			if (s.digital) option(10,"Progress  "+on(s.progress),()->s.progress=!s.progress);
 		} else if (tab==1) {
 			option(0,"Display  "+on(s.screen),()->s.screen=!s.screen);
 			option(1,"Boot  "+on(s.boot),()->s.boot=!s.boot);
 			sliders[1].show(s.seconds);
 			sliders[2].show(s.ips);
 			sliders[3].show(s.brightness);
-			option(5,"SDDM wallpaper",()->pick(WALL,s.wallpaper));
-			option(6,"GIF playlist ("+s.media.size()+")",()->pick(MEDIA,""));
-			option(7,"Clear playlist",s.media::clear);
-			option(8,"Default wallpaper",()->s.wallpaper="");
+			option(5,"System  "+s.bootStyle.label,()->{
+				var styles=PassengerSettings.BootStyle.values();
+				s.bootStyle=styles[(s.bootStyle.ordinal()+1)%styles.length];
+			});
+			String key=targetKey();
+			option(6,targetScreen==null ? "Screens  /  All" : "Screen  /  "+targetScreen.screenName(),this::openScreens);
+			if (s.bootStyle==PassengerSettings.BootStyle.WINDOWS_10)
+				option(7,"Activation watermark  "+on(s.activation),()->s.activation=!s.activation);
+			if (s.bootStyle==PassengerSettings.BootStyle.LINUX)
+				option(7,"Bootloader  "+s.bootloader.label,()->s.bootloader=s.bootloader==PassengerSettings.Bootloader.GRUB ?
+						PassengerSettings.Bootloader.SYSTEMD : PassengerSettings.Bootloader.GRUB);
+			int columns=s.bootStyle.windows() ? 2 : 3;
+			int w=width/columns;
+			button(0,134,w-2,"GIF playlist ("+s.playlist(key).size()+")",()->{ pick(MEDIA,""); layout(); });
+			button(w,134,w-2,"Scripted multimedia"+(s.script(key).isEmpty() ? "" : " *"),()->{ pick(SCRIPTS,s.script(key)); layout(); });
+			if (columns==3) button(2*w,134,w-2,"SDDM wallpaper",()->{ pick(WALL,s.wallpaper); layout(); });
 		} else if (tab==2) {
-			var cars=new ArrayList<String>();
-			for (var car:siding.getVehicleCars()) cars.add(car==null ? "" : Objects.toString(car.getVehicleId(),""));
-			slots=PassengerSurfaces.slots(cars);
+			slots=PassengerSurfaces.slots(carIds());
 			posterSlots(footer);
 		} else {
 			option(0,"Passenger info  "+on(s.enabled),()->s.enabled=!s.enabled);
@@ -210,10 +233,15 @@ public final class PassengerScreen extends MTRScreenBase {
 		if (tab<2) button(width/3,footer,width/3-1,"Preview",()->{
 			preview=true;
 			snapshot=PassengerSettings.decode(s.encode());
+			if (tab==1) {
+				snapshot=snapshot.forScreen(targetKey());
+				previewScreen=targetScreen==null ? PassengerSurfaces.screens(carIds()).stream().findFirst().orElse(null) : targetScreen;
+			}
 			previewIndex=0;
+			if (tab==0) previewCars=carIds();
 			previewIds=switch (snapshot.mode) {
 				case AUTO -> new ArrayList<>(depot.getRouteIds());
-				case MULTIPLE, MANUAL -> snapshot.routes;
+				case MANUAL -> snapshot.routes;
 				default -> List.of();
 			};
 			bootTime=System.currentTimeMillis();
@@ -222,26 +250,29 @@ public final class PassengerScreen extends MTRScreenBase {
 		button(width*2/3,footer,width/3,"Save",this::save);
 	}
 
+	private List<String> carIds() {
+		var cars=new ArrayList<String>();
+		for (var car:siding.getVehicleCars()) cars.add(car==null ? "" : Objects.toString(car.getVehicleId(),""));
+		return cars;
+	}
+
 	private void chooseRoutes() {
 		Map<Long,DashboardListItem> items=new LinkedHashMap<>();
 		for (var route:MinecraftClientData.getDashboardInstance().routes)
 			items.put(route.getId(),new DashboardListItem(route));
 		for (var route:MinecraftClientData.getInstance().simplifiedRoutes)
 			items.putIfAbsent(route.getId(),new DashboardListItem(route.getId(),route.getName(),route.getColor()));
-		boolean single=s.mode==PassengerSettings.Mode.MANUAL;
 		LongArrayList ids=new LongArrayList() {
 			@Override public boolean add(long id) {
-				return size()<(single ? 1 : 4) && !contains(id) && super.add(id);
+				return size()<4 && !contains(id) && super.add(id);
 			}
 		};
 		for (long id:s.routes) if (items.containsKey(id)) ids.add(id);
 		var selector=new DashboardListSelectorScreen(()->{
-			if (!s.routes.equals(ids) || !ids.isEmpty() && s.mode!=PassengerSettings.Mode.MULTIPLE && !single) {
-				s.routes=new ArrayList<>(ids);
-				s.mode=ids.isEmpty() ? PassengerSettings.Mode.AUTO : single ? PassengerSettings.Mode.MANUAL : PassengerSettings.Mode.MULTIPLE;
-			}
+			s.routes=new ArrayList<>(ids);
+			if (!ids.isEmpty()) s.mode=PassengerSettings.Mode.MANUAL;
 			layout();
-		},new ObjectImmutableList<>(items.values()),ids,single,false,this);
+		},new ObjectImmutableList<>(items.values()),ids,false,false,this);
 		MinecraftClient.getInstance().openScreen(new Screen(selector));
 	}
 
@@ -278,10 +309,20 @@ public final class PassengerScreen extends MTRScreenBase {
 
 	private void back() {
 		preview=false;
+		if (returnToScreens) {
+			returnToScreens=false;
+			openScreens();
+			layout();
+			return;
+		}
 		picker="";
+		previewScreen=null;
+		screenSlots=List.of();
+		screenPages=List.of();
+		confirmReset=false;
 		selected="";
 		targets=List.of();
-		if (tab==2) status="";
+		if (tab!=3) status="";
 		overwrite="";
 		layout();
 	}
@@ -312,17 +353,9 @@ public final class PassengerScreen extends MTRScreenBase {
 	private void sizingButton(List<Slot> frames,int x,int y,int w,String label) {
 		Sizing first=s.sizing(frames.get(0).key());
 		boolean mixed=frames.stream().anyMatch(frame->s.sizing(frame.key())!=first);
-		String mode=mixed ? "Mixed" : switch (first) {
-			case FIT -> "Fit";
-			case STRETCH -> "Stretch";
-			case CROP -> "Crop";
-		};
+		String mode=mixed ? "Mixed" : first.label;
 		button(x,y,w,label+"  "+mode,()->{
-			Sizing next=mixed ? Sizing.FIT : switch (first) {
-				case FIT -> Sizing.STRETCH;
-				case STRETCH -> Sizing.CROP;
-				case CROP -> Sizing.FIT;
-			};
+			Sizing next=mixed ? Sizing.FIT : first.next();
 			s.setSizing(frames,next);
 			layout();
 		});
@@ -375,7 +408,118 @@ public final class PassengerScreen extends MTRScreenBase {
 		}
 	}
 
+	private void routeScriptButton(int cell) {
+		String label=s.scripted && !s.routeScript.isEmpty() ? "Route script  /  "+s.routeScript.substring(s.routeScript.lastIndexOf('/')+1) : "Select route script";
+		option(cell,label,()->pick(ROUTE_SCRIPTS,s.routeScript));
+	}
+
+	private void selectScript(String id) {
+		if (picker.equals(ROUTE_SCRIPTS)) {
+			s.routeScript=id;
+			s.digital=true;
+			s.scripted=!id.isEmpty();
+		} else s.setScript(targetKey(),id);
+		layout();
+	}
+
+	private void scriptChoices(int footer) {
+		boolean route=picker.equals(ROUTE_SCRIPTS);
+		String selection=route ? s.routeScript : s.script(targetKey());
+		var ids=PassengerSurfaces.assets(picker);
+		var script=PassengerSurfaces.script(selection);
+		button(0,46,width/2-2,"Back",this::back);
+		button(width/2+1,46,width/2-2,"Clear selection",selection.isEmpty() ? null : ()->selectScript(""));
+		status=ids.isEmpty() ? "No .js files in "+picker+"/" :
+				script==null ? (selection.isEmpty() ? "" : "Missing script") :
+				script.error()!=null ? script.error() : "";
+		int rows=Math.max(1,Math.min(14,(footer-88)/22));
+		pages=Math.max(1,(ids.size()+rows-1)/rows);
+		page=Math.min(page,pages-1);
+		for (int i=page*rows;i<Math.min(ids.size(),(page+1)*rows);i++) {
+			String id=ids.get(i);
+			String name=id.replace(":"+picker+"/"," / ");
+			button(0,68+i%rows*22,width,(id.equals(selection) ? "[x] " : "")+name,()->selectScript(id));
+		}
+		if (pages>1) pageButtons(footer);
+	}
+
+	private void openScreens() {
+		pick(SCREENS,"");
+		screenSlots=PassengerSurfaces.screens(carIds());
+		focusScreen(targetScreen);
+	}
+
+	private void focusScreen(Slot screen) {
+		targetScreen=screen;
+		confirmReset=false;
+		previewScreen=screen==null ? screenSlots.stream().findFirst().orElse(null) : screen;
+		snapshot=s.forScreen(targetKey());
+		// Jump directly to content. The full Preview button still starts at power-on.
+		bootTime=System.currentTimeMillis()-(snapshot.boot ? snapshot.seconds*1000L : 0)-PassengerDisplay.LOGIN_MILLIS-200;
+	}
+
+	private void screenChoices(int footer) {
+		screenColumn=width*2/5;
+		int perPage=Math.min(5,Math.max(1,(footer-112)/22));
+		var groups=new LinkedHashMap<Integer,List<Slot>>();
+		for (Slot screen:screenSlots) groups.computeIfAbsent(screen.car(),unused->new ArrayList<>()).add(screen);
+		List<List<Slot>> cars=new ArrayList<>();
+		for (var car:groups.values()) {
+			car.sort(Comparator.comparing(Slot::position));
+			for (int i=0;i<car.size();i+=perPage*2) cars.add(car.subList(i,Math.min(i+perPage*2,car.size())));
+		}
+		screenPages=cars;
+		pages=Math.max(1,cars.size());
+		page=Math.min(page,pages-1);
+		if (targetScreen!=null) for (int i=0;i<cars.size();i++) if (cars.get(i).contains(targetScreen)) page=i;
+		int col=screenColumn-6;
+		button(0,46,col,"All screens",targetScreen==null ? null : ()->{ focusScreen(null); layout(); });
+		if (!cars.isEmpty()) {
+			var car=cars.get(page);
+			if (targetScreen==null) previewScreen=car.get(0);
+			button(0,68,23,"<",page==0 ? null : ()->{focusScreen(cars.get(--page).get(0)); layout();});
+			button(24,68,col-48,"Car "+(car.get(0).car()+1),null);
+			button(col-23,68,23,">",page+1>=pages ? null : ()->{focusScreen(cars.get(++page).get(0)); layout();});
+			int rows=(car.size()+1)/2;
+			for (int i=0;i<car.size();i++) {
+				Slot screen=car.get(i);
+				button(i/rows*(col/2),90+i%rows*22,col/2-1,screen.position()+(s.screens.containsKey(screen.key()) ? " *" : ""),
+						screen.equals(targetScreen) ? null : ()->{focusScreen(screen); layout();});
+			}
+		}
+		button(0,footer,col,"Back",this::back);
+		String key=targetKey();
+		int cell=(width-screenColumn)/3;
+		if (targetScreen==null) {
+			button(0,footer-22,col,confirmReset ? "Confirm reset" : "Reset overrides",s.screens.isEmpty() ? null : ()->{
+				if (confirmReset) { s.screens.clear(); focusScreen(null); }
+				else confirmReset=true;
+				layout();
+			});
+		} else button(0,footer-22,col,"Use shared content",!s.screens.containsKey(key) ? null : ()->{
+			s.screens.remove(key); focusScreen(targetScreen); layout();
+		});
+		button(screenColumn,footer,cell-1,"GIF playlist",()->{
+			returnToScreens=true;
+			pick(MEDIA,"");
+			layout();
+		});
+		button(screenColumn+cell,footer,cell-1,"Script",()->{
+			returnToScreens=true;
+			pick(SCRIPTS,s.script(key));
+			layout();
+		});
+		button(screenColumn+cell*2,footer,cell,"Preview",()->{
+			returnToScreens=true;
+			picker="";
+			preview=true;
+			layout();
+		});
+	}
+
 	private void choices(int footer) {
+		if (scriptPicker()) { scriptChoices(footer); return; }
+		if (picker.equals(SCREENS)) { screenChoices(footer); return; }
 		boolean loading=picker.equals("presets"), pool=picker.equals(POOL);
 		String folder=pool ? POSTERS : picker;
 		List<String> entries;
@@ -409,6 +553,19 @@ public final class PassengerScreen extends MTRScreenBase {
 			button(width*2/3+4,footer-46,width/3-5,"Select all",()->{s.posterPool=null;layout();});
 			button(width*2/3+4,footer-24,width/3-5,"Select none",()->{s.posterPool=new LinkedHashSet<>();layout();});
 		}
+		if (picker.equals(MEDIA) || picker.equals(WALL)) {
+			boolean gif=picker.equals(MEDIA);
+			button(width*2/3+4,footer-24,width/3-5,gif ? "Clear playlist" : "Default wallpaper",()->{
+				if (gif) s.editPlaylist(targetKey()).clear();
+				else s.wallpaper="";
+				selected="";
+				layout();
+			});
+		}
+		pageButtons(footer);
+	}
+
+	private void pageButtons(int footer) {
 		button(width/3+2,footer,width/3-3,"< "+(page+1)+" / "+pages,page==0 ? null : ()->{page--;layout();});
 		button(width*2/3,footer,width/3,">",page+1>=pages ? null : ()->{page++;layout();});
 	}
@@ -417,6 +574,7 @@ public final class PassengerScreen extends MTRScreenBase {
 		if (picker.equals("presets")) {
 			try {
 				s=presets.load(item);
+				targetScreen=null;
 				nameField.setText2(item);
 				status="Preset loaded. Save to apply to this depot.";
 			} catch (IOException e) { status="Cannot load preset"; }
@@ -425,7 +583,7 @@ public final class PassengerScreen extends MTRScreenBase {
 		}
 		selected=item;
 		switch (picker) {
-			case MEDIA -> { if (!s.media.remove(item)) s.media.add(item); }
+			case MEDIA -> { var list=s.editPlaylist(targetKey()); if (!list.remove(item)) list.add(item); }
 			case WALL -> s.wallpaper=item;
 			case POSTERS -> assignPoster(item);
 			case POOL -> {
@@ -446,7 +604,10 @@ public final class PassengerScreen extends MTRScreenBase {
 	@Override public boolean mouseScrolled2(double x,double y,double amount) {
 		if (picker.isEmpty() && tab!=2) return super.mouseScrolled2(x,y,amount);
 		int delta=amount>0 ? -1 : 1;
-		if (picker.isEmpty()) slotPage=Math.max(0,Math.min(pages-1,slotPage+delta));
+		if (picker.equals(SCREENS)) {
+			int next=Math.max(0,Math.min(pages-1,page+delta));
+			if (page!=next) { page=next; focusScreen(screenPages.get(page).get(0)); }
+		} else if (picker.isEmpty()) slotPage=Math.max(0,Math.min(pages-1,slotPage+delta));
 		else page=Math.max(0,Math.min(pages-1,page+delta));
 		layout();
 		return true;
@@ -462,14 +623,34 @@ public final class PassengerScreen extends MTRScreenBase {
 		int center=getWidthMapped()/2;
 		Slot slot=targets.isEmpty() ? null : targets.get(0);
 		String title=picker.equals(POOL) ? "Image pool" : size!=null ? size+"   ·   Individual panels" : "Passenger Information";
+		if (picker.equals(SCREENS)) title="Choose a screen";
+		if (scriptPicker()) title=picker.equals(ROUTE_SCRIPTS) ? "Route script" : "Multimedia script";
 		if (slot!=null) title=targets.size()==1 ? slot.label() : slot.size()+"   ·   All "+targets.size()+" panels";
 		g.drawCenteredText(title,center,6,-1);
 		int h=getHeightMapped()-78;
 		if (preview) {
 			long id=previewIds.isEmpty() ? 0 : previewIds.get(previewIndex);
-			Identifier image=tab==0 ? PassengerTextures.map(snapshot,id,0,"")
-					: PassengerTextures.display(snapshot,bootTime);
-			draw(g,image,center,45+h/2,tab==0 ? getWidthMapped()-16 : width,h,tab==0 ? 9 : 16.0/9,UV.FULL);
+			if (tab==0) {
+				draw(g,PassengerTextures.map(snapshot,id,0,"",PassengerSurfaces.previewPaper(previewCars)),center,45+h/2,getWidthMapped()-16,h,9,UV.FULL);
+				var script=PassengerTextures.routeOverlay(snapshot,0,bootTime,null,id);
+				if (script!=null) draw(g,script,center,45+h/2,getWidthMapped()-16,h,9,UV.FULL);
+			} else drawScreen(g,center,45+h/2,getWidthMapped()-16,h);
+		} else if (picker.equals(SCREENS)) {
+			int footer=getHeightMapped()-24;
+			int cx=left+(width+screenColumn)/2;
+			String key=targetKey();
+			String name=targetScreen==null ? "All screens" : targetScreen.screenName()+(s.screens.containsKey(key) ? "  /  Custom" : "  /  Shared");
+			g.drawCenteredText(name,cx,48,-1);
+			int available=footer-79;
+			drawScreen(g,cx,60+available/2,width-screenColumn,available);
+			String script=s.script(key);
+			String summary=s.playlist(key).size()+" GIFs"+(script.isEmpty() ? "" : "  /  "+script.substring(script.lastIndexOf('/')+1));
+			if (screenSlots.isEmpty()) summary="No physical screens";
+			int space=width-screenColumn-4;
+			while (summary.length()>1 && GraphicsHolder.getTextWidth(summary)>space) summary=summary.substring(0,summary.length()-1);
+			g.drawCenteredText(summary,cx,footer-14,-1);
+		} else if (scriptPicker()) {
+			if (!status.isEmpty()) g.drawCenteredText(status,center,getHeightMapped()-40,-1);
 		} else if (!picker.isEmpty()) {
 			if (!status.isEmpty()) g.drawCenteredText(status,center,65,-1);
 			galleryTime=System.currentTimeMillis();
@@ -492,7 +673,7 @@ public final class PassengerScreen extends MTRScreenBase {
 							x0+rect.u2()*w,y0+rect.v2()*height,tile.source());
 				}
 			} else if (!focus.isEmpty()) {
-				int available=h-(picker.equals(POOL) ? 46 : 0);
+				int available=h-(picker.equals(POOL) ? 46 : picker.equals(MEDIA) || picker.equals(WALL) ? 24 : 0);
 				drawAsset(g,focus,left+width*5/6,45+available/2,width/3-8,available);
 			}
 		} else if (tab==2 && slots.isEmpty()) {
@@ -505,8 +686,23 @@ public final class PassengerScreen extends MTRScreenBase {
 		super.render(g,x,y,delta);
 	}
 
+	private void drawScreen(GraphicsHolder g,int cx,int cy,int maxWidth,int maxHeight) {
+		var layers=PassengerTextures.display(snapshot,bootTime);
+		double w=Math.min(maxWidth,Math.max(1,maxHeight)*16.0/9)/2,h=w*9/16;
+		var cabin=PassengerSurfaces.cabin(previewScreen);
+		if (cabin!=null) {
+			drawRegion(g,cabin,cx-w,cy-h,cx+w,cy+h,UV.FULL);
+			w*=CabinPreview.SCREEN_SCALE;
+			h*=CabinPreview.SCREEN_SCALE;
+		}
+		drawRegion(g,layers.base(),cx-w,cy-h,cx+w,cy+h,UV.FULL);
+		if (layers.script()!=null) drawRegion(g,layers.script(),cx-w,cy-h,cx+w,cy+h,UV.FULL);
+		var mark=PassengerDisplay.WATERMARK;
+		if (layers.watermark()!=null) drawRegion(g,layers.watermark(),cx-w+2*w*mark.u1(),cy-h+2*h*mark.v1(),cx+w,cy+h,UV.FULL);
+	}
+
 	private String marker(String item) {
-		int order=picker.equals(MEDIA) ? s.media.indexOf(item) : -1;
+		int order=picker.equals(MEDIA) ? s.playlist(targetKey()).indexOf(item) : -1;
 		boolean checked=switch (picker) {
 			case MEDIA -> order>=0;
 			case POOL -> s.posterPool==null || s.posterPool.contains(item);

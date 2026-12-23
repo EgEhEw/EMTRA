@@ -11,7 +11,10 @@ import org.mtr.core.data.SimplifiedRoute;
 import org.mtr.core.data.VehicleExtraData;
 
 import javax.imageio.ImageIO;
+import org.mtr.libraries.com.google.gson.JsonObject;
 import java.awt.Color;
+import java.awt.Paint;
+import java.awt.TexturePaint;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.util.*;
@@ -21,9 +24,52 @@ import java.util.function.Supplier;
 /** The render thread owns identifiers and uploads. Workers only see immutable route snapshots. */
 public final class PassengerTextures {
 	private record Diagram(List<SimplifiedRoute> lines, long platform, String number, long active,
-			boolean digital, boolean roundBadge, int font, boolean reverse, boolean above, boolean alternating, boolean transfers, boolean badges) {}
-	private record Frame(int phase,long minute,int brightness,int ips,String wallpaper) {}
+			Paint paper, boolean digital, boolean roundBadge, int font, boolean reverse, boolean above, boolean alternating, boolean transfers, boolean badges) {}
+	private record Frame(int phase,long minute,int brightness,int ips,String wallpaper,PassengerSettings.BootStyle style) {}
 	private static final ExecutorService WORKER=worker("EMTRA passenger displays");
+	private static final ExecutorService SCRIPT_WORKER=worker("EMTRA multimedia scripts");
+	private static final Entry WATERMARK=new Entry();
+	private static final ExecutorService CABIN_WORKER=worker("EMTRA cabin preview");
+	private static Future<Map<String,BufferedImage>> cabinImages;
+	private static JsonObject cabinManifest;
+	private record CabinKey(String model,String atlas,String face) {}
+
+	// Cache only the most recently requested model. Discard its atlas as soon as all views are projected.
+	static Identifier cabin(JsonObject root,SurfaceLayout.Slot screen) {
+		String model=root.get("model").getAsString();
+		var key=new CabinKey(model,screen.atlas(),screen.face());
+		sweep();
+		Entry cached=CACHE.get(key);
+		if (cached!=null) return touch(cached);
+		if (root!=cabinManifest) {
+			if (cabinImages!=null) cabinImages.cancel(false);
+			cabinManifest=root;
+			cabinImages=CABIN_WORKER.submit(()->{
+				Map<String,BufferedImage> images=new HashMap<>();
+				ResourceManagerHelper.readResource(new Identifier(model),input->
+					ResourceManagerHelper.readResource(new Identifier(screen.atlas()),png->{
+						try {
+							var atlas=ImageIO.read(png);
+							if (atlas!=null) images.putAll(CabinPreview.render(root,input,atlas));
+						} catch (Exception e) { EmtraMod.LOGGER.warn("Cannot preview cabin {}",model,e); }
+					}));
+				return images;
+			});
+		}
+		if (cabinImages==null || !cabinImages.isDone() || CACHE.size()>=48) return null;
+		try {
+			BufferedImage image=cabinImages.get().get(screen.face());
+			if (image==null) return null;
+			var entry=new Entry();
+			upload(entry,image,true);
+			CACHE.put(key,entry);
+			return entry.texture;
+		} catch (Exception ex) {
+			EmtraMod.LOGGER.warn("Cannot load cabin {}",model,ex);
+			cabinImages=null;
+			return null;
+		}
+	}
 	private static final ExecutorService DECODER=worker("EMTRA media decoder");
 	private static ExecutorService worker(String name) {
 		return Executors.newSingleThreadExecutor(r -> {
@@ -33,13 +79,15 @@ public final class PassengerTextures {
 		});
 	}
 	private static final Map<Object,Entry> CACHE = new LinkedHashMap<>(32,0.75f,true);
-	private record MediaKey(String name,int ips,int brightness) {}
+	private record MediaKey(String name,PassengerDisplay.Effects effects) {
+		MediaKey(String name,PassengerSettings s) { this(name,new PassengerDisplay.Effects(s.ips,s.brightness)); }
+	}
 	private record Slide(MediaKey key,Session session) {}
 	// Settings are immutable while published. The cursors never keep the weak key alive.
-	private static final Map<PassengerSettings,MapCursor> MAPS=new WeakHashMap<>();
+	private static final Map<Paint,Map<PassengerSettings,MapCursor>> MAPS=new HashMap<>();
 	// MTR rebuilds the vehicle and its settings on network updates. Keep the clock and
 	// writable texture tied to the same trip even when two trains depart together.
-	private record Session(long vehicleId,long departure,boolean preview) {}
+	private record Session(long vehicleId,long departure,boolean preview,String target) {}
 	private static final Map<Session,Playback> PLAYBACK=new HashMap<>();
 	private static final class MapCursor {
 		Diagram key;
@@ -50,7 +98,7 @@ public final class PassengerTextures {
 				return touch(entry);
 			}
 			if (entry!=null && entry.job!=null && previous!=null && previous.texture!=null) return touch(previous);
-			return digital ? BLACK : blank();
+			return digital ? BLACK : blank(key.paper);
 		}
 
 		boolean matches(long active,long platform,String number,PassengerSettings s,MinecraftClientData data) {
@@ -60,7 +108,6 @@ public final class PassengerTextures {
 			for (int j=0;j<s.routes.size();j++) {
 				var route=data.simplifiedRouteIdMap.get(s.routes.get(j).longValue());
 				if (route!=null && (i>=key.lines.size() || key.lines.get(i++)!=route)) return false;
-				if (s.mode==PassengerSettings.Mode.MANUAL && i>0) break;
 			}
 			return i==key.lines.size();
 		}
@@ -71,11 +118,12 @@ public final class PassengerTextures {
 		PassengerSettings settings;
 		PassengerDisplay.Playlist playlist;
 		Entry current;
+		ScriptLayer layer;
 
 		void update(PassengerSettings s) {
 			if (settings==s) return;
 			if (settings!=null) {
-				if (!settings.media.equals(s.media) || settings.boot!=s.boot || settings.seconds!=s.seconds) {
+				if (!settings.media.equals(s.media) || settings.bootStyle!=s.bootStyle || settings.bootloader!=s.bootloader || settings.boot!=s.boot || settings.seconds!=s.seconds) {
 					playlist=null;
 					prepared=false;
 					current=null;
@@ -108,15 +156,21 @@ public final class PassengerTextures {
 	}
 	private static final Identifier PAPER = new Identifier("emtra","textures/passenger/paper.png");
 	private static Color paper=RouteDiagram.DEFAULT_PAPER;
-	private static final Entry BLANK=new Entry();
+	private static final Map<Paint,Entry> BLANKS=new HashMap<>();
 	private static final Identifier BLACK = new Identifier("emtra","textures/passenger/black.png");
 	private static long nextSweep, nextCleanup;
 
 	public static void clear() {
+		if (cabinImages!=null) cabinImages.cancel(false);
+		cabinImages=null;
+		cabinManifest=null;
 		for (Entry entry : CACHE.values()) release(entry);
 		CACHE.clear();
 		MAPS.clear();
-		release(BLANK);
+		BLANKS.values().forEach(PassengerTextures::release);
+		BLANKS.clear();
+		release(WATERMARK);
+		for (Playback state:PLAYBACK.values()) if (state.layer!=null) state.layer.cancel();
 		PLAYBACK.clear();
 		CLIPS.values().forEach(decode->decode.job.cancel(true));
 		CLIPS.clear();
@@ -178,7 +232,8 @@ public final class PassengerTextures {
 			entry.used=System.nanoTime();
 			if (entry.job!=null && entry.job.isDone()) {
 				try {
-					upload(entry,entry.job.get(),key instanceof Diagram);
+					BufferedImage image=entry.job.get();
+					if (image!=null) upload(entry,image,key instanceof Diagram || key instanceof CustomMap);
 				} catch (Exception e) {
 					EmtraMod.LOGGER.warn("Cannot draw passenger display",e);
 				}
@@ -206,38 +261,45 @@ public final class PassengerTextures {
 		});
 	}
 
-	// Empty and populated maps share one flat paper sample per resource reload.
-	private static Identifier blank() {
-		if (BLANK.texture==null) {
-			var image=new BufferedImage(1,1,BufferedImage.TYPE_INT_ARGB);
-			image.setRGB(0,0,paper.getRGB());
-			upload(BLANK,image,false);
-		}
-		return BLANK.texture;
+	static Color fallbackPaper() { return paper; }
+
+	private static Identifier blank(Paint background) {
+		return BLANKS.computeIfAbsent(background,paint->{
+			var entry=new Entry();
+			if (paint instanceof TexturePaint tile) upload(entry,tile.getImage(),false);
+			else {
+				var image=new BufferedImage(1,1,BufferedImage.TYPE_INT_ARGB);
+				image.setRGB(0,0,((Color)paint).getRGB());
+				upload(entry,image,false);
+			}
+			return entry;
+		}).texture;
 	}
 
-	public static Identifier vehicleMap(PassengerData data,boolean running,VehicleExtraData extra) {
+	public static Identifier vehicleMap(PassengerData data,boolean running,VehicleExtraData extra,Paint background) {
 		PassengerSettings s=data.settings();
+		if (s.mode==PassengerSettings.Mode.IMAGE) return map(s,0,0,"",background);
 		if (s.digital && !running) return BLACK;
 		long current=extra.getThisRouteId();
 		if (s.mode==PassengerSettings.Mode.AUTO) {
 			long next=extra.getNextRouteId(),previous=extra.getPreviousRouteId();
 			long route=data.automaticRoute(running,current,next,previous,MinecraftClientData.getInstance().simplifiedRouteIdMap::containsKey);
-			if (!running || route==0) return map(s,route,0,data.depotNumber());
+			if (!running || route==0) return map(s,route,0,data.depotNumber(),background);
 			if (route!=current) {
-				if (route==next) return map(s,next,extra.getNextPlatformId(),extra.getNextRouteNumber());
-				if (route==previous) return map(s,previous,extra.getPreviousPlatformId(),extra.getPreviousRouteNumber());
-				return map(s,route,0,data.depotNumber());
+				if (route==next) return map(s,next,extra.getNextPlatformId(),extra.getNextRouteNumber(),background);
+				if (route==previous) return map(s,previous,extra.getPreviousPlatformId(),extra.getPreviousRouteNumber(),background);
+				return map(s,route,0,data.depotNumber(),background);
 			}
 		}
-		return map(s,current,s.digital && s.progress ? extra.getThisPlatformId() : 0,extra.getThisRouteNumber());
+		return map(s,current,s.digital && s.progress ? extra.getThisPlatformId() : 0,extra.getThisRouteNumber(),background);
 	}
 
-	public static Identifier map(PassengerSettings s,long active,long platform,String number) {
-		if (!s.enabled || s.mode==PassengerSettings.Mode.OFF) return s.digital ? BLACK : blank();
-		if (s.mode==PassengerSettings.Mode.IMAGE) return asset(s.map,s.digital ? BLACK : blank(),"route_maps/custom");
+	public static Identifier map(PassengerSettings s,long active,long platform,String number,Paint background) {
+		Paint paper=s.digitalMap() ? RouteDiagram.DEFAULT_PAPER : background;
+		if (!s.enabled || s.mode==PassengerSettings.Mode.OFF) return s.digitalMap() ? BLACK : blank(paper);
+		if (s.mode==PassengerSettings.Mode.IMAGE) return customMap(s,background);
 		var data=MinecraftClientData.getInstance();
-		var cursor=MAPS.computeIfAbsent(s,unused->new MapCursor());
+		var cursor=MAPS.computeIfAbsent(paper,unused->new WeakHashMap<>()).computeIfAbsent(s,unused->new MapCursor());
 		long progress=s.digital && s.progress ? platform : 0;
 		if (cursor.matches(active,progress,number,s,data)) {
 			if (cursor.entry!=null && cursor.entry.job!=null) cursor.entry=get(cursor.key,null);
@@ -251,15 +313,31 @@ public final class PassengerTextures {
 			for (long id : s.routes) {
 				var route=data.simplifiedRouteIdMap.get(id);
 				if (route!=null) routes.add(route);
-				if (s.mode==PassengerSettings.Mode.MANUAL && !routes.isEmpty()) break;
 			}
 		}
-		if (routes.isEmpty()) return s.digital ? BLACK : blank();
-		Diagram key=new Diagram(routes,progress,number,active,s.digital,s.roundBadge,s.font,s.reverse,s.labelsAbove,s.alternating,s.transfers,s.badges);
-		if (!CACHE.containsKey(key) && CACHE.size()>=48) return s.digital ? BLACK : blank();
+		if (routes.isEmpty()) return s.digital ? BLACK : blank(paper);
+		Diagram key=new Diagram(routes,progress,number,active,paper,s.digital,s.roundBadge,s.font,s.reverse,s.labelsAbove,s.alternating,s.transfers,s.badges);
+		if (!CACHE.containsKey(key) && CACHE.size()>=48) return s.digital ? BLACK : blank(paper);
 		cursor.key=key;
 		cursor.entry=get(key,CACHE.containsKey(key) ? null : diagram(routes,s,active,number,progress,paper));
 		return cursor.visible(s.digital);
+	}
+
+	private record CustomMap(String name,PassengerSettings.Sizing sizing,Paint paper) {}
+
+	private static Identifier customMap(PassengerSettings s,Paint background) {
+		Identifier id=asset(s.map,null,"route_maps/custom");
+		if (id==null) return blank(background);
+		var key=new CustomMap(s.map,s.mapSizing,background);
+		Entry entry=get(key,CACHE.containsKey(key) ? null : ()->{
+			BufferedImage[] result={null};
+			ResourceManagerHelper.readResource(id,in->{
+				try { result[0]=RouteDiagram.custom(ImageIO.read(in),key.sizing,key.paper); }
+				catch (Exception ex) { EmtraMod.LOGGER.warn("Cannot read custom route PNG {}",id,ex); }
+			});
+			return result[0];
+		});
+		return entry==null || entry.texture==null ? blank(background) : touch(entry);
 	}
 
 	private static String badge(SimplifiedRoute route,String number) {
@@ -301,7 +379,7 @@ public final class PassengerTextures {
 		return 0;
 	}
 
-	private static Supplier<BufferedImage> diagram(List<SimplifiedRoute> routes,PassengerSettings s,long active,String number,long platform,Color paper) {
+	private static Supplier<BufferedImage> diagram(List<SimplifiedRoute> routes,PassengerSettings s,long active,String number,long platform,Paint paper) {
 		List<RouteDiagram.Line> lines=new ArrayList<>();
 		RouteDiagram.Line activeLine=null;
 		for (var route : routes) {
@@ -318,7 +396,7 @@ public final class PassengerTextures {
 		return PassengerSurfaces.hasAsset(name,folder) ? PassengerSurfaces.asset(name) : fallback;
 	}
 
-	private static MediaClip clip(MediaKey key,PassengerSettings s) {
+	private static MediaClip clip(MediaKey key) {
 		String name=key.name;
 		long now=System.nanoTime();
 		Decode decode=CLIPS.get(key);
@@ -339,7 +417,7 @@ public final class PassengerTextures {
 			decode=new Decode(DECODER.submit(()->{
 				MediaClip[] result={null};
 				ResourceManagerHelper.readResource(id,in->{
-					try { result[0]=MediaClip.read(in,s); }
+					try { result[0]=MediaClip.read(in,key.effects); }
 					catch (Exception ex) { EmtraMod.LOGGER.warn("Cannot read passenger media {}",name,ex); }
 				});
 				return result[0];
@@ -358,10 +436,10 @@ public final class PassengerTextures {
 	/** Gallery thumbnails and hover previews share an independent looping clock. */
 	public static Identifier media(String name,long elapsed,PassengerSettings s,long start) {
 		sweep();
-		MediaKey key=new MediaKey(name,s.ips,s.brightness);
-		MediaClip clip=clip(key,s);
+		MediaKey key=new MediaKey(name,s);
+		MediaClip clip=clip(key);
 		if (clip==null) return null;
-		Entry entry=gifTexture(key,new Session(0,start,true),clip,clip.index(elapsed));
+		Entry entry=gifTexture(key,new Session(0,start,true,""),clip,clip.index(elapsed));
 		return entry==null ? null : touch(entry);
 	}
 
@@ -386,11 +464,11 @@ public final class PassengerTextures {
 		// After the final frame, only request the next clip. The old texture can
 		// stay visible without keeping its decoder slot busy while we wait.
 		boolean advance=playlist.finished(at);
-		MediaKey key=new MediaKey(advance ? playlist.next() : playlist.current(),s.ips,s.brightness);
-		MediaClip clip=clip(key,s);
+		MediaKey key=new MediaKey(advance ? playlist.next() : playlist.current(),s);
+		MediaClip clip=clip(key);
 		if (clip==null) {
 			var decode=CLIPS.get(key);
-			if (decode!=null && decode.job.isDone() && clip(key,s)==null) {
+			if (decode!=null && decode.job.isDone() && clip(key)==null) {
 				if (advance) playlist.skipNext();
 				else playlist.skipBroken();
 				state.prepared=false;
@@ -413,35 +491,177 @@ public final class PassengerTextures {
 			long preload=clip.duration()-position-4000;
 			if (preload>0) state.until=Math.min(state.until,now+preload);
 			else {
-				clip(new MediaKey(playlist.next(),s.ips,s.brightness),s);
+				clip(new MediaKey(playlist.next(),s));
 				state.prepared=true;
 			}
 		}
 		return touch(entry);
 	}
 
-	public static Identifier display(PassengerSettings s,long start) {
-		return display(s,new Session(0,start,true));
+	public record Display(Identifier base,Identifier script,Identifier watermark) {}
+	private static final Display OFF=new Display(BLACK,null,null);
+
+	private static final class ScriptLayer {
+		final MultimediaScript script;
+		final boolean trusted;
+		MultimediaScript.Trip trip;
+		SimplifiedRoute selected;
+		List<String> stops=List.of();
+		String routeLabel="";
+		long changed,next;
+		boolean animate=true,failed;
+		Future<MultimediaScript.Picture> job;
+
+		ScriptLayer(MultimediaScript script) {
+			this.script=script;
+			trusted=script.trusted();
+		}
+
+		void cancel() {
+			if (job!=null) job.cancel(false);
+			Entry entry=CACHE.remove(this);
+			if (entry!=null) release(entry);
+		}
+
+		private MultimediaScript.Trip routeTrip(PassengerSettings s,VehicleExtraData extra,long active,long at) {
+			var routes=MinecraftClientData.getInstance().simplifiedRouteIdMap;
+			var route=routes.get(active);
+			if (s.mode==PassengerSettings.Mode.MANUAL && (route==null || !s.routes.contains(active))) {
+				route=null;
+				for (long id:s.routes) {
+					route=routes.get(id);
+					if (route!=null) break;
+				}
+			}
+			if (route==null) return extra==null ? previewTrip(at) : trip(extra);
+			if (selected!=route) {
+				selected=route;
+				routeLabel=badge(route,"");
+				List<String> names=new ArrayList<>();
+				for (var platform:route.getPlatforms()) names.add(label(platform.getStationName()));
+				stops=List.copyOf(names);
+			}
+			boolean preview=extra==null;
+			int index=preview ? (stops.isEmpty() ? -1 : (int)(at/5000%stops.size())) : route.getPlatformIndex(extra.getThisPlatformId());
+			boolean doors=preview ? at%5000>=3500 : extra.getDoorMultiplier()>0;
+			String current=index<0 || index>=stops.size() ? "" : stops.get(index);
+			String next=index<0 || index+1>=stops.size() ? "" : stops.get(index+1);
+			return new MultimediaScript.Trip(routeLabel,stops.isEmpty() ? "" : stops.get(stops.size()-1),current,
+					doors ? next : current,next,"#"+Integer.toHexString(0x1000000 | (route.getColor()&0xffffff)).substring(1),
+					doors,index>=0 && index==stops.size()-1,stops,index);
+		}
+
+		Identifier texture(VehicleExtraData extra,long now,long at,PassengerSettings routeSettings,long active) {
+			if (failed) return null;
+			sweep();
+			Entry entry=CACHE.get(this);
+			if (entry==null) {
+				if (CACHE.size()>=48) return null;
+				entry=new Entry();
+				CACHE.put(this,entry);
+				animate=true;
+			}
+			if (job!=null && job.isDone()) {
+				try {
+					var picture=job.get();
+					upload(entry,picture.image(),true);
+					animate=picture.animate();
+				} catch (Exception ex) {
+					failed=true;
+					EmtraMod.LOGGER.warn("Cannot run multimedia script {}",script.id,ex);
+					return null;
+				} finally { job=null; }
+			}
+			if (job==null && now>=next) {
+				var data=routeSettings==null ? (extra==null ? previewTrip(at) : trip(extra)) : routeTrip(routeSettings,extra,active,at);
+				if (!data.equals(trip)) {
+					trip=data;
+					changed=now;
+					animate=true;
+				}
+				if (animate) {
+					long elapsed=now-changed;
+					job=SCRIPT_WORKER.submit(()->script.render(data,elapsed,trusted));
+				}
+				next=now+(animate ? 50 : 150);
+			}
+			return touch(entry);
+		}
 	}
 
-	public static Identifier vehicleDisplay(PassengerSettings s,long vehicleId,long start) {
-		return display(s,new Session(vehicleId,start,false));
+	private static MultimediaScript.Trip previewTrip(long at) {
+		boolean doors=at%8000>=5000;
+		return new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı",doors ? "Vatan" : "Fetihkapı","Vatan","#ed9600",doors,false);
 	}
 
-	private static Identifier display(PassengerSettings s,Session session) {
+	private static MultimediaScript.Trip trip(VehicleExtraData extra) {
+		boolean doors=extra.getDoorMultiplier()>0;
+		String station=label(extra.getThisStationName()),following=label(extra.getNextStationName());
+		String number=label(extra.getThisRouteNumber());
+		return new MultimediaScript.Trip(number.isEmpty() ? label(extra.getThisRouteName()) : number,
+				label(extra.getThisRouteDestination()),station,doors || station.isBlank() ? following : station,following,
+				"#"+Integer.toHexString(0x1000000 | (extra.getThisRouteColor()&0xffffff)).substring(1),doors,extra.getIsTerminating());
+	}
+
+	private static ScriptLayer layer(Playback state,MultimediaScript script) {
+		if (state.layer!=null && (state.layer.script!=script || state.layer.trusted!=script.trusted())) {
+			state.layer.cancel();
+			state.layer=null;
+		}
+		if (script==null || script.error()!=null) return null;
+		if (state.layer==null) state.layer=new ScriptLayer(script);
+		return state.layer;
+	}
+
+	public static Identifier routeOverlay(PassengerSettings s,long vehicleId,long start,VehicleExtraData extra,long active) {
+		if (!s.scriptedMap() || s.routeScript.isEmpty()) return null;
+		var session=new Session(vehicleId,start,extra==null,"route");
+		var state=PLAYBACK.computeIfAbsent(session,unused->new Playback());
+		state.lastUsed=System.nanoTime();
+		var layer=layer(state,PassengerSurfaces.script(s.routeScript));
+		long now=System.currentTimeMillis();
+		return layer==null ? null : layer.texture(extra,now,Math.max(0,now-start),s,active);
+	}
+
+	public static Display display(PassengerSettings s,long start) {
+		return display(s,new Session(0,start,true,""),null);
+	}
+
+	public static Display vehicleDisplay(PassengerSettings s,long vehicleId,long start,String target,VehicleExtraData extra) {
+		return display(s,new Session(vehicleId,start,false,target),extra);
+	}
+
+	private static Display display(PassengerSettings s,Session session,VehicleExtraData extra) {
 		long start=session.departure;
-		if (start<0 || !s.enabled || !s.screen) return BLACK;
+		if (start<0 || !s.enabled || !s.screen) return OFF;
 		long now=System.currentTimeMillis();
 		Playback state=PLAYBACK.computeIfAbsent(session,unused->new Playback());
 		state.update(s);
 		if (state.localLogin==0) state.localLogin=now;
 		state.lastUsed=System.nanoTime();
-		if (state.current!=null && state.current.texture!=null && now<state.until) return touch(state.current);
 		long elapsed=start==0 ? Long.MAX_VALUE : Math.max(0,now-start);
+		long at=start==0 ? now-state.localLogin-PassengerDisplay.LOGIN_MILLIS : PassengerDisplay.mediaTime(elapsed,s);
+		Identifier base=background(s,state,session,now,elapsed,at);
+		Identifier mark=null,overlay=null;
+		if (PassengerDisplay.showWatermark(s,elapsed)) {
+			if (WATERMARK.texture==null) upload(WATERMARK,PassengerDisplay.watermarkImage(),true);
+			mark=WATERMARK.texture;
+		}
+		MultimediaScript script=at<0 || s.script.isEmpty() ? null : PassengerSurfaces.script(s.script);
+		var layer=layer(state,script);
+		if (layer!=null) {
+			overlay=layer.texture(extra,now,at,null,0);
+			if (overlay!=null && (state.playlist==null || state.playlist.current()==null)) base=BLACK;
+		}
+		return new Display(base,overlay,mark);
+	}
+
+	private static Identifier background(PassengerSettings s,Playback state,Session session,long now,long elapsed,long at) {
+		if (state.current!=null && state.current.texture!=null && now<state.until) return touch(state.current);
 		int phase=PassengerDisplay.frame(elapsed,s);
 		boolean login=phase==PassengerDisplay.LOGIN;
-		long at=start==0 ? now-state.localLogin-PassengerDisplay.LOGIN_MILLIS : PassengerDisplay.mediaTime(elapsed,s);
 		long wait=login ? 60000-now%60000 : s.seconds*5L-elapsed%(s.seconds*5L);
+		if (phase>=BootScreens.XP) wait=Math.min(wait,BootScreens.STEP_MS-elapsed%BootScreens.STEP_MS);
 		if (login && !s.media.isEmpty()) {
 			if (state.playlist==null) state.playlist=new PassengerDisplay.Playlist(s.media.stream()
 					.filter(name->PassengerSurfaces.hasAsset(name,"multimedia/media")).toList());
@@ -450,8 +670,9 @@ public final class PassengerTextures {
 				wait=Math.min(wait,-at);
 			}
 		}
-		long minute=login ? now/60000 : 0;
-		Frame key=new Frame(phase,minute,s.brightness,s.ips,login ? s.wallpaper : "");
+		boolean sddm=login && !s.bootStyle.windows();
+		long minute=sddm ? now/60000 : 0;
+		Frame key=new Frame(phase,minute,s.brightness,s.ips,sddm ? s.wallpaper : "",login ? s.bootStyle : null);
 		Identifier background=key.wallpaper.isEmpty() ? null : asset(key.wallpaper,null,"multimedia/wallpapers");
 		Entry entry=get(key,CACHE.containsKey(key) ? null : ()->{
 			BufferedImage[] wall={null};
@@ -466,7 +687,7 @@ public final class PassengerTextures {
 			state.until=now+wait;
 			// Start decoding only once login is visible so it cannot delay the boot sequence.
 			if (login && at<0 && state.playlist!=null && state.playlist.current()!=null)
-				clip(new MediaKey(state.playlist.current(),s.ips,s.brightness),s);
+				clip(new MediaKey(state.playlist.current(),s));
 		}
 		return state.visible();
 	}

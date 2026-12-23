@@ -26,9 +26,10 @@ public final class RouteDiagram {
 		String key() { return number.strip().toUpperCase(Locale.ROOT); }
 	}
 
+	static final int WIDTH=2304, HEIGHT=256;
 	public static final Color DEFAULT_PAPER=new Color(0xd9d9d9);
 
-	// Keep the same base color for the preview and empty or printed paper.
+	// Fallback for older vehicle packs without LINEDEST atlas coordinates.
 	// MTR applies interior shading to the in-world panel after drawing the ink.
 	public static Color paperColor(InputStream input) throws IOException {
 		BufferedImage texture=ImageIO.read(input);
@@ -189,6 +190,26 @@ public final class RouteDiagram {
 		return heights;
 	}
 
+	/** Rasterize once at the same aspect ratio and resolution as generated maps. */
+	public static BufferedImage custom(BufferedImage png,PassengerSettings.Sizing sizing,Paint paper) {
+		if (png==null) return null;
+		var result=new BufferedImage(WIDTH,HEIGHT,BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g=result.createGraphics();
+		g.setPaint(paper);
+		g.fillRect(0,0,WIDTH,HEIGHT);
+		int w=WIDTH,h=HEIGHT;
+		if (sizing!=PassengerSettings.Sizing.STRETCH) {
+			double x=(double)WIDTH/png.getWidth(), y=(double)HEIGHT/png.getHeight();
+			double scale=sizing==PassengerSettings.Sizing.FIT ? Math.min(x,y) : Math.max(x,y);
+			w=Math.max(1,(int)Math.round(png.getWidth()*scale));
+			h=Math.max(1,(int)Math.round(png.getHeight()*scale));
+		}
+		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+		g.drawImage(png,(WIDTH-w)/2,(HEIGHT-h)/2,w,h,null);
+		g.dispose();
+		return result;
+	}
+
 	public static BufferedImage draw(List<Line> lines, PassengerSettings s) {
 		return draw(lines,s,null);
 	}
@@ -197,16 +218,16 @@ public final class RouteDiagram {
 		return draw(lines,s,active,DEFAULT_PAPER);
 	}
 
-	public static BufferedImage draw(List<Line> lines,PassengerSettings s,Line active,Color paper) {
+	public static BufferedImage draw(List<Line> lines,PassengerSettings s,Line active,Paint paper) {
 		lines=group(lines,active);
-		BufferedImage image = new BufferedImage(2304, 256, BufferedImage.TYPE_INT_ARGB);
+		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS,RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-		Color background=s.digital ? new Color(0xf2faff) : paper;
-		g.setColor(background);
-		g.fillRect(0, 0, 2304, 256);
+		Paint background=s.digital ? new Color(0xf2faff) : paper;
+		g.setPaint(background);
+		g.fillRect(0, 0, WIDTH, HEIGHT);
 		Map<Anchor,Integer> columns = new HashMap<>();
 		List<Row> rows = align(lines, columns);
 		Map<Node,Integer> heights=platformHeights(rows);
@@ -277,7 +298,7 @@ public final class RouteDiagram {
 			}
 			g.setColor(Color.BLACK);
 			g.fillOval(p.x-radius,p.y-radius,2*radius,2*radius);
-			g.setColor(s.digital ? Color.WHITE : background);
+			g.setPaint(s.digital ? Color.WHITE : background);
 			int inside=radius-(count==1 ? 5 : 3);
 			g.fillOval(p.x-inside,p.y-inside,2*inside,2*inside);
 			int font=Math.min(count>2 ? 17 : count==2 ? 32 : 42,(count>2 ? 15 : count==2 ? 26 : 31)*s.font/100);

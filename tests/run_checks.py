@@ -11,7 +11,9 @@ parser.add_argument('--libraries', type=Path, help='Optional launcher libraries 
 parser.add_argument('--magic-jar', type=Path, help='Optional MAGIC jar for compatibility bytecode checks')
 parser.add_argument('--fangsu-jar', type=Path, help='Optional FangSu jar for the replacement door scan checks')
 parser.add_argument('--abb-pack', type=Path, help='Optional ABB zip with version 1 surface manifest')
+parser.add_argument('--jcm-jar', type=Path, help='Optional JCM Rhino bridge integration test')
 parser.add_argument('--poster-pack', type=Path, help='Optional EMTRA multimedia sample pack for GIF integration checks')
+parser.add_argument('--preset', type=Path, help='Test a copy of an existing passenger preset')
 parser.add_argument('--previews', type=Path, help='Optional folder for passenger display previews')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
@@ -44,8 +46,8 @@ excluded_mixins = {'DashboardScreenMixin.java', 'BlockSignalBaseMixin.java', 'Bl
 sources = [p for package in ['compat', 'data', 'duck', 'mixin', 'signal'] for p in (source_root / package).glob('*.java')
            if p.name not in excluded_mixins]
 sources += [source_root / 'passenger' / (name + '.java') for name in
-            ('PassengerData', 'PassengerSettings', 'PassengerPresets', 'SurfaceLayout', 'PassengerDisplay', 'RouteDiagram', 'MediaClip')]
-sources += [root / 'tests/PassengerChecks.java', root / 'tests/AbbSurfaceChecks.java']
+            ('PassengerData', 'PassengerSettings', 'PassengerPresets', 'SurfaceLayout', 'PassengerDisplay', 'BootScreens', 'CabinPreview', 'MultimediaScript', 'TrustedScript', 'RouteDiagram', 'RoutePaper', 'MediaClip')]
+sources += [root / 'tests/PassengerChecks.java', root / 'tests/PassengerPresetChecks.java', root / 'tests/AbbSurfaceChecks.java']
 sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.java',
             source_root / 'render/JcmCulledSoundPatch.java', source_root / 'render/JcmPidsCache.java',
             source_root / 'render/RolledQuadCache.java', source_root / 'render/DoorLoopPatch.java', source_root / 'render/MetropolisDoorPatch.java',
@@ -63,11 +65,16 @@ with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
                     str(args.magic_jar.resolve()) if args.magic_jar else '',
                     *([str(args.fangsu_jar.resolve())] if args.fangsu_jar else [])], cwd=directory, check=True)
 
+    subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath, 'PassengerPresetChecks',
+                    str(args.preset.resolve()) if args.preset else '', str(args.poster_pack.resolve()) if args.poster_pack else ''],
+                   cwd=root, check=True)
     if args.abb_pack:
-        subprocess.run(['java', '-cp', directory + ':' + classpath, 'AbbSurfaceChecks',
-                        str(args.abb_pack.resolve())], cwd=directory, check=True)
+        subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath, 'AbbSurfaceChecks',
+                        str(args.abb_pack.resolve()), *([str(args.previews.resolve())] if args.previews else [])], cwd=root, check=True)
     if args.previews:
+        if args.jcm_jar:
+            classpath += ':' + str(args.jcm_jar.resolve())
         args.previews.mkdir(exist_ok=True, parents=True)
         subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath,
                         'PassengerChecks', str(args.previews.resolve()),
-                        *([str(args.poster_pack.resolve())] if args.poster_pack else [])], cwd=directory, check=True)
+                        *([str(args.poster_pack.resolve())] if args.poster_pack else [])], cwd=root, check=True)

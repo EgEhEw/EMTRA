@@ -2,6 +2,12 @@ import com.egehew.emtra.passenger.PassengerSettings;
 import com.egehew.emtra.passenger.PassengerSettings.Sizing;
 import com.egehew.emtra.passenger.SurfaceLayout.UV;
 import com.egehew.emtra.passenger.SurfaceLayout;
+import com.egehew.emtra.passenger.RoutePaper;
+import com.egehew.emtra.passenger.CabinPreview;
+import com.egehew.emtra.passenger.MultimediaScript;
+import javax.imageio.ImageIO;
+import java.nio.file.Path;
+import java.nio.file.Files;
 import org.mtr.libraries.com.google.gson.JsonParser;
 
 import java.io.InputStreamReader;
@@ -63,6 +69,45 @@ public class AbbSurfaceChecks {
             var file=zip.getEntry("assets/mtr/emtra/abb_sgp_surfaces.json");
             var root=JsonParser.parseReader(new InputStreamReader(zip.getInputStream(file),StandardCharsets.UTF_8)).getAsJsonObject();
             var layout=SurfaceLayout.parse(root,4096,4096);
+            if (args.length>1) {
+                var output=Files.createDirectories(Path.of(args[1]));
+                try (var model=zip.getInputStream(zip.getEntry("assets/mtr/abb.bbmodel"));
+                     var png=zip.getInputStream(zip.getEntry("assets/mtr/abb_sgp.png"));
+                     var js=Files.newInputStream(Path.of("examples/passenger-pack/assets/emtra/multimedia/scripts/next_station.js"))) {
+                    var views=CabinPreview.render(root,model,ImageIO.read(png));
+                    if (views.size()!=4) throw new AssertionError("Expected four ABB camera positions");
+                    var script=new MultimediaScript("emtra:multimedia/scripts/next_station.js",js);
+                    var trip=new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı","Fetihkapı","Vatan","#ed9600",false,false);
+                    var media=script.render(trip,1000,false).image();
+                    for (var view:views.entrySet()) {
+                        var image=view.getValue();
+                        var g=image.createGraphics();
+                        int w=(int)(image.getWidth()*CabinPreview.SCREEN_SCALE),h=w*9/16;
+                        g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                        g.drawImage(media,(image.getWidth()-w)/2,(image.getHeight()-h)/2,w,h,null);
+                        g.dispose();
+                        ImageIO.write(image,"png",output.resolve("cabin-"+view.getKey()+".png").toFile());
+                    }
+                }
+            }
+            try (var input=zip.getInputStream(zip.getEntry("assets/mtr/abb_sgp.png"))) {
+                var paper=RoutePaper.read(root,input);
+                if (paper.size()!=4) throw new AssertionError("Expected all four ABB paper faces");
+                for (var faces:layout.parts.values()) for (var face:faces) {
+                    if (!face.kind().equals("LINEDEST")) continue;
+                    if (!paper.containsKey(face.id())) throw new AssertionError(face.id());
+                    var plane=face.paperPlane();
+                    close(Math.abs(plane.tilt()),Math.toRadians(40));
+                    close(plane.xyz()[0],plane.xyz()[9]);
+                    double c=Math.cos(plane.tilt()),s=Math.sin(plane.tilt());
+                    for (int i=0;i<12;i+=3) {
+                        close(c*plane.xyz()[i]-s*plane.xyz()[i+1],face.xyz()[i]);
+                        close(s*plane.xyz()[i]+c*plane.xyz()[i+1],face.xyz()[i+1]);
+                        close(plane.xyz()[i+2],face.xyz()[i+2]);
+                    }
+                }
+                System.out.println("ABB route paper: "+paper);
+            }
             for (String vehicle:layout.vehicles.keySet()) {
                 var slots=layout.slots(List.of(vehicle));
                 int expected=vehicle.contains("TRAILER") ? 8 : 4;
@@ -70,6 +115,10 @@ public class AbbSurfaceChecks {
                 System.out.println(vehicle+" poster slots: "+slots.size());
             }
             var train=List.of("ABB_SGP","ABB_SGP_TRAILER_1","ABB_SGP_TRAILER_1","ABB_SGP_2");
+            var displays=layout.slots(train,"PINFO");
+            if (displays.size()!=16 || displays.stream().map(SurfaceLayout.Slot::key).distinct().count()!=16)
+                throw new AssertionError("Expected 16 independent multimedia screens");
+            System.out.println("ABB multimedia screens: "+displays.size());
             var slots=layout.slots(train);
             if (slots.size()!=24 || slots.stream().map(SurfaceLayout.Slot::key).distinct().count()!=24)
                 throw new AssertionError("Duplicate frame assignments across cars");
@@ -109,14 +158,18 @@ public class AbbSurfaceChecks {
                 kinds.add(face.kind());
                 for (boolean digital:List.of(false,true)) {
                     settings.digital=digital;
-                    boolean fixed=face.poster() || face.kind().equals("LINEDEST") && !digital;
                     for (var mode:PassengerSettings.Mode.values()) {
                         settings.mode=mode;
+                        boolean fixed=face.poster() || face.kind().equals("LINEDEST") && (!digital || mode==PassengerSettings.Mode.IMAGE);
+                        if (!face.visible(settings,true) || face.visible(settings,false)!=fixed)
+                            throw new AssertionError("Unexpected distance filtering for "+face.id()+" in "+mode);
                         if (face.emissive(settings)==fixed)
                             throw new AssertionError("Unexpected lighting for "+face.id()+" in "+mode);
                     }
-                    if (!face.visible(settings,true) || face.visible(settings,false)!=fixed)
-                        throw new AssertionError("Unexpected distance filtering for "+face.id());
+                }
+                if (face.kind().equals("PINFO")) {
+                    var overlay=face.overlay(UV.FULL,.001f);
+                    if (Math.abs(overlay[0])>=Math.abs(face.xyz()[0])) throw new AssertionError("Overlay behind panel");
                 }
                 if (!face.poster()) continue;
                 checkFit(face,1134,1387);

@@ -93,24 +93,66 @@ public final class PassengerDisplay {
 		if (tick < 62) return SEARCH_TX+(int)((tick-50)/3);
 		if (tick < 69) return CHECK_TX;
 		if (tick < 72) return 0;
+		switch (s.bootStyle) {
+			case LINUX -> {
+				if (tick<104) {
+					int base=s.bootloader==PassengerSettings.Bootloader.GRUB ? BootScreens.GRUB : BootScreens.SYSTEMD;
+					return base+(int)((104*s.seconds*5L-elapsedMillis+999)/1000);
+				}
+				tick=72+(tick-104)*108/76;
+			}
+			case WINDOWS_XP -> { return BootScreens.XP+(int)(elapsedMillis/BootScreens.STEP_MS%15); }
+			case WINDOWS_10 -> { return BootScreens.WIN10+(int)(elapsedMillis/BootScreens.STEP_MS%20); }
+		}
 		int lines = 0;
 		while (lines < TICKS.length && tick >= TICKS[lines]) lines++;
 		return 2 + lines*2 + (int)(tick/5%2);
 	}
 
 	public static BufferedImage draw(int frame, long minute, PassengerSettings s, BufferedImage wallpaper) {
-		return draw(frame,minute,s,wallpaper,W,H);
+		return draw(frame,minute,s.bootStyle,new Effects(s.ips,s.brightness),wallpaper,W,H);
 	}
 
-	static BufferedImage media(BufferedImage source,PassengerSettings s,int width) {
-		return draw(101,0,s,source,width,width*9/16);
+	record Effects(int ips,int brightness) {}
+
+	public static boolean showWatermark(PassengerSettings s,long elapsed) {
+		return s.watermark() && frame(elapsed,s)==LOGIN;
+	}
+
+	// One shared 2x overlay for the bottom right of the screen, independent of GIF resolution.
+	public static final SurfaceLayout.UV WATERMARK=new SurfaceLayout.UV(.6f,.8f,1,1);
+	public static BufferedImage watermarkImage() {
+		var image=new BufferedImage(512,144,BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g=image.createGraphics();
+		g.scale(2,2);
+		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
+		g.setStroke(new BasicStroke(2.2f,BasicStroke.CAP_ROUND,BasicStroke.JOIN_ROUND));
+		watermarkLine(g,"Activate Windows",18,29);
+		watermarkLine(g,"Go to Settings to activate Windows.",13,48);
+		g.dispose();
+		return image;
+	}
+
+	private static void watermarkLine(Graphics2D g,String text,int size,int y) {
+		Font font=new Font(Font.SANS_SERIF,Font.PLAIN,size);
+		var context=g.getFontRenderContext();
+		double scale=Math.min(1,228/font.getStringBounds(text,context).getWidth());
+		Shape glyphs=font.deriveFont((float)(scale*size)).createGlyphVector(context,text).getOutline(12,y);
+		g.setColor(new Color(0x20242a));
+		g.draw(glyphs);
+		g.setColor(Color.WHITE);
+		g.fill(glyphs);
+	}
+
+	static BufferedImage media(BufferedImage source,Effects effects,int width) {
+		return draw(101,0,null,effects,source,width,width*9/16);
 	}
 
 	static int animationWidth(int width) {
 		return Math.min(384,Math.max(208,(width+15)/16*16));
 	}
 
-	private static BufferedImage draw(int frame,long minute,PassengerSettings s,BufferedImage wallpaper,int width,int height) {
+	private static BufferedImage draw(int frame,long minute,PassengerSettings.BootStyle style,Effects s,BufferedImage wallpaper,int width,int height) {
 		BufferedImage image = new BufferedImage(width,height,BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();
 		g.scale((double)width/W,(double)height/H);
@@ -132,7 +174,10 @@ public final class PassengerDisplay {
 			g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
 			g.drawImage(wallpaper,0,0,W,H,null);
 		} else if (frame == LOGIN) {
-			login(g,minute,wallpaper);
+			if (style.windows()) BootScreens.login(g,style==PassengerSettings.BootStyle.WINDOWS_XP);
+			else login(g,minute,wallpaper);
+		} else if (frame>=BootScreens.GRUB) {
+			BootScreens.splash(g,frame);
 		} else if (frame>=2) {
 			g.setFont(new Font(Font.MONOSPACED,Font.PLAIN,13));
 			int lines=(frame-2)/2;
@@ -203,7 +248,7 @@ public final class PassengerDisplay {
 		g.drawString("Plasma (X11)",12,348);
 	}
 
-	private static void center(Graphics2D g,String text,int y,int size) {
+	static void center(Graphics2D g,String text,int y,int size) {
 		centerAt(g,text,W/2,y,size);
 	}
 

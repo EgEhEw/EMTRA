@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.util.List;
 import java.io.File;
 import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 
 public class PassengerChecks {
     static void check(boolean value) { if (!value) throw new AssertionError(); }
@@ -18,9 +19,215 @@ public class PassengerChecks {
         return new RouteDiagram.Stop(id, 1000L+id, name, id==2 ? List.of(0x238bb4,0xdd4500) : List.of());
     }
 
+    static void checkRoutePaper(RouteDiagram.Line route) throws Exception {
+        var root=JsonParser.parseString("""
+            {"surfaces":[
+              {"id":"a","kind":"LINEDEST","atlasXYWH":[0,0,2,1]},
+              {"id":"b","kind":"LINEDEST","atlasXYWH":[2,0,2,1]},
+              {"id":"c","kind":"LINEDEST","face":"west","atlasXYWH":[1,0,2,1]},
+              {"id":"bad","kind":"LINEDEST","atlasXYWH":[4,0,1,1]},
+              {"id":"missing","kind":"LINEDEST"},
+              {"id":"screen","kind":"PINFO","atlasXYWH":[0,0,1,1]}]}
+            """).getAsJsonObject();
+        var atlas=new java.awt.image.BufferedImage(4,1,java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        var settings=new PassengerSettings();
+        for (int rgb:List.of(0xfff1f0eb,0xff204062,0xffffffff)) {
+            atlas.setRGB(0,0,4,1,new int[]{rgb,rgb,0xff80de92,0xff80de92},0,4);
+            var bytes=new java.io.ByteArrayOutputStream();
+            ImageIO.write(atlas,"png",bytes);
+            var paints=RoutePaper.read(root,new java.io.ByteArrayInputStream(bytes.toByteArray()));
+            check(paints.size()==3);
+            var blank=RouteDiagram.draw(List.of(),settings,null,paints.get("a"));
+            var printed=RouteDiagram.draw(List.of(route),settings,null,paints.get("a"));
+            check(blank.getRGB(0,0)==rgb && printed.getRGB(0,0)==rgb && printed.getRGB(205,128)==rgb);
+            check((printed.getRGB(400,128)&0xffffff)==route.rgb());
+            var mirrored=RouteDiagram.draw(List.of(route),settings,null,paints.get("c"));
+            check(mirrored.getRGB(50,20)==0xff80de92 && mirrored.getRGB(2200,20)==rgb);
+            settings.digital=true;
+            check(RouteDiagram.draw(List.of(route),settings,null,paints.get("a")).getRGB(0,0)==0xfff2faff);
+            settings.digital=false;
+        }
+    }
+
+    static void checkModes() {
+        var s=PassengerSettings.decode("""
+            {"mode":"MULTIPLE","routes":[1,2,3,4],"digital":true}
+            """);
+        check(s.mode==PassengerSettings.Mode.MANUAL && s.routes.equals(List.of(1L,2L,3L,4L)));
+        check(s.digitalMap() && s.encode().contains("MANUAL") && !s.encode().contains("MULTIPLE"));
+        check(s.bootStyle==PassengerSettings.BootStyle.LINUX && !s.activation);
+        s.mode=PassengerSettings.Mode.IMAGE;
+        s.map="emtra:route_maps/custom/route.png";
+        check(!s.digitalMap() && s.mapSizing==PassengerSettings.Sizing.FIT);
+        var png=new BufferedImage(8,8,BufferedImage.TYPE_INT_RGB);
+        for (int x=0;x<8;x++) for (int y=0;y<8;y++) png.setRGB(x,y,y<2 ? 0xff0000 : 0x0000ff);
+        for (var sizing:PassengerSettings.Sizing.values()) {
+            s.mapSizing=sizing;
+            var restored=PassengerSettings.decode(s.encode());
+            check(restored.map.equals(s.map) && restored.mapSizing==sizing && !restored.digitalMap());
+            var image=RouteDiagram.custom(png,sizing,java.awt.Color.GREEN);
+            check(image.getRGB(0,0)==switch(sizing) {
+                case FIT -> 0xff00ff00;
+                case STRETCH -> 0xffff0000;
+                case CROP -> 0xff0000ff;
+            });
+            check(image.getRGB(image.getWidth()/2,image.getHeight()/2)==0xff0000ff);
+        }
+        s.map="emtra:route_maps/custom/route.gif";
+        check(PassengerSettings.decode(s.encode()).map.isEmpty());
+    }
+
+    static boolean same(BufferedImage a,BufferedImage b) {
+        return java.util.Arrays.equals(((java.awt.image.DataBufferInt)a.getRaster().getDataBuffer()).getData(),
+                ((java.awt.image.DataBufferInt)b.getRaster().getDataBuffer()).getData());
+    }
+
+    static void checkBoots(String[] args,byte[] gif) throws Exception {
+        for (var style:PassengerSettings.BootStyle.values()) {
+            var s=new PassengerSettings();
+            s.bootStyle=style;
+            for (int seconds:new int[]{5,20,60}) {
+                s.seconds=seconds;
+                long end=seconds*1000L;
+                check(PassengerDisplay.frame(end*31/100,s)==PassengerDisplay.CHECK_TX);
+                check(PassengerDisplay.frame(end*9/10,s)==0);
+                check(PassengerDisplay.frame(end,s)==PassengerDisplay.LOGIN);
+                check(PassengerDisplay.mediaTime(end+3000,s)==0);
+            }
+            s.seconds=20;
+            int frame=PassengerDisplay.frame(8400,s);
+            if (style==PassengerSettings.BootStyle.LINUX) {
+                check(frame>PassengerDisplay.CHECK_TX && PassengerDisplay.frame(11000,s)<PassengerDisplay.LOGIN);
+            }
+            if (style.windows()) check(frame!=PassengerDisplay.frame(8500,s));
+            var boot=PassengerDisplay.draw(frame,0,s,null);
+            var login=PassengerDisplay.draw(PassengerDisplay.LOGIN,0,s,null);
+            var clean=MediaClip.read(new java.io.ByteArrayInputStream(gif),s);
+            s.activation=true;
+            s=PassengerSettings.decode(s.encode());
+            boolean win10=style==PassengerSettings.BootStyle.WINDOWS_10;
+            check(s.bootStyle==style && s.watermark()==win10);
+            check(!PassengerDisplay.showWatermark(s,19999));
+            for (long at:new long[]{20000,22999,23000,23199,23200,31000,Long.MAX_VALUE})
+                check(PassengerDisplay.showWatermark(s,at)==win10);
+            s.boot=false;
+            check(PassengerDisplay.showWatermark(s,0)==win10);
+            s.screen=false;
+            check(!PassengerDisplay.showWatermark(s,25000));
+            s.screen=true;
+            s.boot=true;
+            check(same(boot,PassengerDisplay.draw(frame,0,s,null)));
+            var marked=PassengerDisplay.draw(PassengerDisplay.LOGIN,0,s,null);
+            check(same(login,marked));
+            var enabled=MediaClip.read(new java.io.ByteArrayInputStream(gif),s);
+            check(same(clean.frame(0),enabled.frame(0)));
+            check(clean.duration()==enabled.duration());
+            if (args.length>0) {
+                ImageIO.write(boot,"png",new File(args[0],style+"-boot.png"));
+                if (win10) {
+                    var mark=PassengerDisplay.watermarkImage();
+                    for (var base:List.of(marked,clean.frame(0),new BufferedImage(1,1,BufferedImage.TYPE_INT_ARGB))) {
+                        var sample=new BufferedImage(640,360,BufferedImage.TYPE_INT_ARGB);
+                        var graphics=sample.createGraphics();
+                        graphics.setColor(java.awt.Color.BLACK);
+                        graphics.fillRect(0,0,640,360);
+                        graphics.drawImage(base,0,0,640,360,null);
+                        graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                        graphics.drawImage(mark,384,288,256,72,null);
+                        graphics.dispose();
+                        ImageIO.write(sample,"png",new File(args[0],style+"-"+(base==marked ? "login" : base.getWidth()==1 ? "transition" : "gif")+".png"));
+                    }
+                } else ImageIO.write(marked,"png",new File(args[0],style+"-login.png"));
+                if (style==PassengerSettings.BootStyle.LINUX) {
+                    s.bootloader=PassengerSettings.Bootloader.GRUB;
+                    var grub=PassengerDisplay.draw(PassengerDisplay.frame(8400,s),0,s,null);
+                    check(!same(grub,boot));
+                    ImageIO.write(grub,"png",new File(args[0],"GRUB-boot.png"));
+                }
+            }
+        }
+    }
+
+    static void checkScripts(String[] args) throws Exception {
+        var legacy=PassengerSettings.decode("""
+                {"bootStyle":"GRUB","seconds":15,"activation":true}
+                """);
+        check(legacy.bootStyle==PassengerSettings.BootStyle.LINUX && legacy.bootloader==PassengerSettings.Bootloader.GRUB);
+        check(legacy.seconds==15 && !legacy.watermark());
+        var route=new PassengerSettings();
+        route.cyclePanel();
+        check(route.digitalMap() && !route.scriptedMap());
+        route.cyclePanel();
+        route.routeScript="emtra:route_maps/scripts/line_stops.js";
+        route.script=route.routeScript;
+        route=PassengerSettings.decode(route.encode());
+        check(route.scriptedMap() && route.digitalMap() && route.script.isEmpty() && !route.routeScript.isEmpty());
+        route.mode=PassengerSettings.Mode.IMAGE;
+        check(!route.scriptedMap() && !route.digitalMap());
+        route.mode=PassengerSettings.Mode.AUTO;
+        route.cyclePanel();
+        check(!route.digitalMap() && !route.scriptedMap());
+        var key="1/abb_sgp/pinfo_L_01";
+        String id="emtra:multimedia/scripts/next_station.js";
+        legacy.media.add("emtra:multimedia/media/a.gif");
+        legacy.setScript("",id);
+        legacy.editPlaylist(key).clear();
+        legacy.setScript(key,"");
+        var loaded=PassengerSettings.decode(legacy.encode());
+        check(loaded.forScreen(key).media.isEmpty() && loaded.forScreen(key).script.isEmpty());
+        check(loaded.forScreen("other")==loaded && loaded.media.size()==1 && loaded.script.equals(id));
+        check(loaded.forScreen(key).bootloader==PassengerSettings.Bootloader.GRUB);
+        loaded.screens.remove(key);
+        check(loaded.playlist(key).equals(loaded.media) && loaded.script(key).equals(id));
+        check(!MultimediaScript.validId("emtra:multimedia/scripts/../x.js"));
+        var trip=new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı","Fetihkapı","Vatan","#ed9600",false,false);
+        var open=new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı","Vatan","Vatan","#ed9600",true,false);
+        for (var body:List.of("while (true) {}", "java.lang.System.exit(0);", "screen.text(trip.class,0,0,10,'#ffffff');",
+                "screen.rect(0,0,50,50,'#123456');".repeat(65))) {
+            var code="function render(screen, trip) { "+body+" }";
+            var blocked=new MultimediaScript(id,new java.io.ByteArrayInputStream(code.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            check(!blocked.trusted() && blocked.error()!=null);
+            try { blocked.render(trip,0,true); throw new AssertionError(); }
+            catch (IllegalArgumentException expected) { }
+        }
+        if (args.length>0) {
+            var wideTrip=new MultimediaScript.Trip("T4","Demirkapı","Fetihkapı","Fetihkapı","Vatan","#ed9600",false,false,
+                    List.of("Topkapı","Fetihkapı","Vatan","Edirnekapı","ŞEHİTLİK","Demirkapı"),1);
+            try (var input=Files.newInputStream(java.nio.file.Path.of("examples/passenger-pack/assets/emtra/route_maps/scripts/line_stops.js"))) {
+                var wide=new MultimediaScript(route.routeScript,input);
+                var image=wide.render(wideTrip,800,false).image();
+                check(image.getWidth()==1440 && image.getHeight()==160 && image.getRGB(345,104)==0xffed9600);
+                if (TrustedScript.available()) {
+                    wide.setTrusted(true);
+                    check(same(image,wide.render(wideTrip,800,true).image()));
+                    wide.setTrusted(false);
+                    System.out.println("Route script passed in sandbox and JCM Rhino");
+                }
+                ImageIO.write(image,"png",new File(args[0],"line_stops.png"));
+            }
+        }
+        if (args.length>0) for (String name:List.of("next_station","route_banner")) {
+            var file=java.nio.file.Path.of("examples/passenger-pack/assets/emtra/multimedia/scripts/"+name+".js");
+            try (var input=Files.newInputStream(file)) {
+                var program=new MultimediaScript("emtra:multimedia/scripts/"+name+".js",input);
+                check(!program.trusted() && program.error()==null);
+                var moving=program.render(trip,0,false);
+                var settled=program.render(trip,1200,false);
+                check(moving.animate() && !settled.animate() && !same(moving.image(),settled.image()));
+                check(!same(settled.image(),program.render(open,1200,false).image()));
+                if (TrustedScript.available()) {
+                    program.setTrusted(true);
+                    check(program.trusted() && same(settled.image(),program.render(trip,1200,true).image()));
+                    program.setTrusted(false);
+                }
+                ImageIO.write(settled.image(),"png",new File(args[0],name+".png"));
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         PassengerSettings s = new PassengerSettings();
-        s.mode=PassengerSettings.Mode.MULTIPLE;
+        s.mode=PassengerSettings.Mode.MANUAL;
         s.routes.addAll(List.of(11L,12L));
         for (int i=0;i<1250;i++) s.media.add("emtra:multimedia/media/line_" + i + ".gif");
         s.posters.put("1/abb_sgp/sframe_L_01","emtra:posters/portrait/first.png");
@@ -124,6 +331,9 @@ public class PassengerChecks {
         check(legacy.poster.endsWith("old.png") && legacy.wallpaper.endsWith("login.png"));
         byte[] gif=java.util.Base64.getDecoder().decode(
             "R0lGODlhCAAIAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAACAAIAAACB4SPqcvtXQAAIfkEAAoAAAAsAAAAAAgACACAAAD/AAAAAgeEj6nL7V0AADs=");
+        checkModes();
+        checkScripts(args);
+        checkBoots(args,gif);
         var clip=MediaClip.read(new java.io.ByteArrayInputStream(gif),s);
         check(clip.index(0)==0 && clip.index(100)==1 && clip.index(200)==0);
         check(clip.frame(0).getRGB(10,10)!=clip.frame(1).getRGB(10,10));
@@ -172,6 +382,7 @@ public class PassengerChecks {
         }
         var t4=new RouteDiagram.Line("T4",0xffa000,List.of(stop(10,"Topkapı"),stop(11,"Fetihkapı"),
                 stop(12,"Vatan"),stop(13,"Edirnekapı"),stop(14,"ŞEHİTLİK"),stop(15,"Demirkapı")),-1);
+        checkRoutePaper(t4);
         var reversed=new java.util.ArrayList<>(t4.stops());
         java.util.Collections.reverse(reversed);
         var returning=new RouteDiagram.Line(" t4 ",t4.rgb(),reversed,1);
