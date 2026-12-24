@@ -41,25 +41,64 @@ public final class PassengerScreen extends MTRScreenBase {
 	private final List<ButtonWidgetExtension> buttons=new ArrayList<>();
 	private final List<ButtonWidgetExtension> thumbnails=new ArrayList<>();
 	private List<String> pageImages=List.of();
-	private final String[] markers=new String[6];
+	private static final int GRID=3;
+	private final String[] markers=new String[GRID*GRID];
+	private static final String PACKS="gif_packs";
+	private String mediaPack="";
+	private int packPage,posterIndex;
 	private String previewedPoster;
 	private long galleryTime;
 	private List<Long> previewIds=List.of();
 	private int previewIndex;
 	private List<String> previewCars=List.of();
-	private final Runnable[] actions=new Runnable[24];
+	private final Runnable[] actions=new Runnable[32];
 	private final PassengerSlider[] sliders=new PassengerSlider[4];
 	private TextFieldWidgetExtension nameField;
 	private int tab, used, left, width, page, pages, slotPage;
 	private static final String SCREENS="screens", SCRIPTS=MultimediaScript.FOLDER, ROUTE_SCRIPTS=MultimediaScript.ROUTES;
-	private Slot targetScreen;
+	private final LinkedHashSet<Slot> selectedScreens=new LinkedHashSet<>();
+	private Slot focusScreen;
 	private List<Slot> screenSlots=List.of();
 	private List<List<Slot>> screenPages=List.of();
 	private Slot previewScreen;
 	private int screenColumn;
-	private boolean confirmReset,returnToScreens;
+	private boolean confirmReset,returnToScreens,syncScreenPage;
 	private boolean scriptPicker() { return picker.equals(SCRIPTS) || picker.equals(ROUTE_SCRIPTS); }
-	private String targetKey() { return targetScreen==null ? "" : targetScreen.key(); }
+	private String focusKey() { return focusScreen==null ? "" : focusScreen.key(); }
+	private List<String> targetKeys() {
+		if (selectedScreens.isEmpty()) return List.of("");
+		List<String> keys=new ArrayList<>(selectedScreens.size());
+		for (Slot slot:selectedScreens) keys.add(slot.key());
+		return keys;
+	}
+	private String commonScript() {
+		var keys=targetKeys();
+		String first=s.script(keys.get(0));
+		for (int i=1;i<keys.size();i++) if (!first.equals(s.script(keys.get(i)))) return null;
+		return first;
+	}
+	private List<String> commonPlaylist() {
+		var keys=targetKeys();
+		var first=s.playlist(keys.get(0));
+		for (int i=1;i<keys.size();i++) if (!first.equals(s.playlist(keys.get(i)))) return null;
+		return first;
+	}
+	private boolean anyPlaylistNonEmpty() {
+		for (String key:targetKeys()) if (!s.playlist(key).isEmpty()) return true;
+		return false;
+	}
+	private boolean anyScriptNonEmpty() {
+		for (String key:targetKeys()) if (!s.script(key).isEmpty()) return true;
+		return false;
+	}
+	private boolean anySelectedCustom() {
+		for (Slot slot:selectedScreens) if (s.screens.containsKey(slot.key())) return true;
+		return false;
+	}
+	private boolean allSelectedCustom() {
+		for (Slot slot:selectedScreens) if (!s.screens.containsKey(slot.key())) return false;
+		return !selectedScreens.isEmpty();
+	}
 	private String picker="", selected="", status="", overwrite="";
 	private boolean preview;
 	private long bootTime;
@@ -91,10 +130,10 @@ public final class PassengerScreen extends MTRScreenBase {
 			addChild(new ClickableWidget(widget));
 		}
 		thumbnails.clear();
-		int cellWidth=width*2/9, cellHeight=Math.min(90,Math.max(24,(getHeightMapped()-72)/2));
+		int cellWidth=width*2/(3*GRID), cellHeight=Math.min(90,Math.max(18,(getHeightMapped()-72)/GRID));
 		for (int i=0;i<markers.length;i++) {
 			int index=i;
-			var thumb=new ButtonWidgetExtension(left+i%3*cellWidth,46+i/3*cellHeight,cellWidth-4,cellHeight-4,
+			var thumb=new ButtonWidgetExtension(left+i%GRID*cellWidth,46+i/GRID*cellHeight,cellWidth-4,cellHeight-4,
 					TextHelper.literal(""),button->choose(pageImages.get(index))) {
 				@Override public void render(GraphicsHolder g,int mx,int my,float delta) {
 					if (getVisibleMapped()) drawThumbnail(g,this,index,mx,my);
@@ -159,7 +198,7 @@ public final class PassengerScreen extends MTRScreenBase {
 		}
 		int footer=getHeightMapped()-24;
 		if (preview || !picker.isEmpty()) {
-			if (!scriptPicker() && !picker.equals(SCREENS)) button(0,footer,width/3,"Back",this::back);
+			if (!scriptPicker() && !picker.equals(SCREENS)) button(0,footer,width/3,picker.equals(MEDIA) ? "Back to packs" : "Back",this::pickerBack);
 			if (!picker.isEmpty()) choices(footer);
 			else if (tab==0 && previewIds.size()>1) button(width*2/3,footer,width/3,"Next route",()->previewIndex=(previewIndex+1)%previewIds.size());
 			else if (tab==1) button(width*2/3,footer,width/3,"Restart",()->bootTime=System.currentTimeMillis());
@@ -208,8 +247,10 @@ public final class PassengerScreen extends MTRScreenBase {
 				var styles=PassengerSettings.BootStyle.values();
 				s.bootStyle=styles[(s.bootStyle.ordinal()+1)%styles.length];
 			});
-			String key=targetKey();
-			option(6,targetScreen==null ? "Screens  /  All" : "Screen  /  "+targetScreen.screenName(),this::openScreens);
+			String screenLabel=selectedScreens.isEmpty() ? "Screens  /  All"
+					: selectedScreens.size()==1 ? "Screen  /  "+focusScreen.screenName()
+					: "Screens  /  "+selectedScreens.size()+" selected";
+			option(6,screenLabel,this::openScreens);
 			if (s.bootStyle==PassengerSettings.BootStyle.WINDOWS_10)
 				option(7,"Activation watermark  "+on(s.activation),()->s.activation=!s.activation);
 			if (s.bootStyle==PassengerSettings.BootStyle.LINUX)
@@ -217,8 +258,12 @@ public final class PassengerScreen extends MTRScreenBase {
 						PassengerSettings.Bootloader.SYSTEMD : PassengerSettings.Bootloader.GRUB);
 			int columns=s.bootStyle.windows() ? 2 : 3;
 			int w=width/columns;
-			button(0,134,w-2,"GIF playlist ("+s.playlist(key).size()+")",()->{ pick(MEDIA,""); layout(); });
-			button(w,134,w-2,"Scripted multimedia"+(s.script(key).isEmpty() ? "" : " *"),()->{ pick(SCRIPTS,s.script(key)); layout(); });
+			var commonPl=commonPlaylist();
+			String plLabel=commonPl!=null ? "GIF playlist ("+commonPl.size()+")" : "GIF playlist (mixed)";
+			String commonSc=commonScript();
+			String scMark=commonSc==null ? " (~)" : commonSc.isEmpty() ? "" : " *";
+			button(0,134,w-2,plLabel,()->{ pick(PACKS,""); layout(); });
+			button(w,134,w-2,"Scripted multimedia"+scMark,()->{ pick(SCRIPTS,Objects.toString(commonSc,"")); layout(); });
 			if (columns==3) button(2*w,134,w-2,"SDDM wallpaper",()->{ pick(WALL,s.wallpaper); layout(); });
 		} else if (tab==2) {
 			slots=PassengerSurfaces.slots(carIds());
@@ -234,8 +279,8 @@ public final class PassengerScreen extends MTRScreenBase {
 			preview=true;
 			snapshot=PassengerSettings.decode(s.encode());
 			if (tab==1) {
-				snapshot=snapshot.forScreen(targetKey());
-				previewScreen=targetScreen==null ? PassengerSurfaces.screens(carIds()).stream().findFirst().orElse(null) : targetScreen;
+				snapshot=snapshot.forScreen(focusKey());
+				previewScreen=focusScreen==null ? PassengerSurfaces.screens(carIds()).stream().findFirst().orElse(null) : focusScreen;
 			}
 			previewIndex=0;
 			if (tab==0) previewCars=carIds();
@@ -307,6 +352,14 @@ public final class PassengerScreen extends MTRScreenBase {
 		status="";
 	}
 
+	private void pickerBack() {
+		if (picker.equals(MEDIA)) {
+			pick(PACKS,"");
+			page=packPage;
+			layout();
+		} else back();
+	}
+
 	private void back() {
 		preview=false;
 		if (returnToScreens) {
@@ -341,6 +394,7 @@ public final class PassengerScreen extends MTRScreenBase {
 
 	private void pickPosters(List<Slot> frames) {
 		targets=frames;
+		posterIndex=0;
 		pick(POSTERS,Objects.toString(commonPoster(frames),""));
 		layout();
 	}
@@ -418,18 +472,22 @@ public final class PassengerScreen extends MTRScreenBase {
 			s.routeScript=id;
 			s.digital=true;
 			s.scripted=!id.isEmpty();
-		} else s.setScript(targetKey(),id);
+		} else s.setScript(targetKeys(),id);
 		layout();
 	}
 
 	private void scriptChoices(int footer) {
 		boolean route=picker.equals(ROUTE_SCRIPTS);
-		String selection=route ? s.routeScript : s.script(targetKey());
+		String common=route ? s.routeScript : commonScript();
+		boolean mixed=!route && common==null;
+		String selection=common==null ? "" : common;
+		boolean canClear=route ? !selection.isEmpty() : anyScriptNonEmpty();
 		var ids=PassengerSurfaces.assets(picker);
 		var script=PassengerSurfaces.script(selection);
 		button(0,46,width/2-2,"Back",this::back);
-		button(width/2+1,46,width/2-2,"Clear selection",selection.isEmpty() ? null : ()->selectScript(""));
+		button(width/2+1,46,width/2-2,"Clear selection",!canClear ? null : ()->selectScript(""));
 		status=ids.isEmpty() ? "No .js files in "+picker+"/" :
+				mixed ? "Mixed scripts across "+selectedScreens.size()+" selected screens" :
 				script==null ? (selection.isEmpty() ? "" : "Missing script") :
 				script.error()!=null ? script.error() : "";
 		int rows=Math.max(1,Math.min(14,(footer-88)/22));
@@ -438,7 +496,14 @@ public final class PassengerScreen extends MTRScreenBase {
 		for (int i=page*rows;i<Math.min(ids.size(),(page+1)*rows);i++) {
 			String id=ids.get(i);
 			String name=id.replace(":"+picker+"/"," / ");
-			button(0,68+i%rows*22,width,(id.equals(selection) ? "[x] " : "")+name,()->selectScript(id));
+			String prefix;
+			if (!mixed) prefix=id.equals(selection) ? "[x] " : "";
+			else {
+				boolean any=false;
+				for (String k:targetKeys()) if (id.equals(s.script(k))) { any=true; break; }
+				prefix=any ? "[~] " : "";
+			}
+			button(0,68+i%rows*22,width,prefix+name,()->selectScript(id));
 		}
 		if (pages>1) pageButtons(footer);
 	}
@@ -446,16 +511,49 @@ public final class PassengerScreen extends MTRScreenBase {
 	private void openScreens() {
 		pick(SCREENS,"");
 		screenSlots=PassengerSurfaces.screens(carIds());
-		focusScreen(targetScreen);
+		selectedScreens.retainAll(screenSlots);
+		if (focusScreen!=null && !selectedScreens.contains(focusScreen)) focusScreen=lastSelectedScreen();
+		syncScreenPage=true;
+		refreshScreenPreview();
 	}
 
-	private void focusScreen(Slot screen) {
-		targetScreen=screen;
+	private Slot lastSelectedScreen() {
+		Slot last=null;
+		for (Slot slot:selectedScreens) last=slot;
+		return last;
+	}
+
+	private void refreshScreenPreview() {
 		confirmReset=false;
-		previewScreen=screen==null ? screenSlots.stream().findFirst().orElse(null) : screen;
-		snapshot=s.forScreen(targetKey());
+		previewScreen=focusScreen==null ? screenSlots.stream().findFirst().orElse(null) : focusScreen;
+		snapshot=s.forScreen(focusKey());
 		// Jump directly to content. The full Preview button still starts at power-on.
 		bootTime=System.currentTimeMillis()-(snapshot.boot ? snapshot.seconds*1000L : 0)-PassengerDisplay.LOGIN_MILLIS-200;
+	}
+
+	private void toggleScreen(Slot screen) {
+		if (selectedScreens.remove(screen)) {
+			if (screen.equals(focusScreen)) focusScreen=lastSelectedScreen();
+		} else {
+			selectedScreens.add(screen);
+			focusScreen=screen;
+		}
+		refreshScreenPreview();
+	}
+
+	private void toggleCarScreens(int carIndex,List<Slot> pageSlots) {
+		List<Slot> carSlots=new ArrayList<>();
+		for (Slot slot:screenSlots) if (slot.car()==carIndex) carSlots.add(slot);
+		if (carSlots.isEmpty()) return;
+		boolean allSelected=selectedScreens.containsAll(carSlots);
+		if (allSelected) {
+			selectedScreens.removeAll(carSlots);
+			if (focusScreen!=null && !selectedScreens.contains(focusScreen)) focusScreen=lastSelectedScreen();
+		} else {
+			selectedScreens.addAll(carSlots);
+			focusScreen=pageSlots.get(0);
+		}
+		refreshScreenPreview();
 	}
 
 	private void screenChoices(int footer) {
@@ -471,42 +569,65 @@ public final class PassengerScreen extends MTRScreenBase {
 		screenPages=cars;
 		pages=Math.max(1,cars.size());
 		page=Math.min(page,pages-1);
-		if (targetScreen!=null) for (int i=0;i<cars.size();i++) if (cars.get(i).contains(targetScreen)) page=i;
+		if (syncScreenPage) {
+			syncScreenPage=false;
+			if (focusScreen!=null) for (int i=0;i<cars.size();i++) if (cars.get(i).contains(focusScreen)) page=i;
+		}
 		int col=screenColumn-6;
-		button(0,46,col,"All screens",targetScreen==null ? null : ()->{ focusScreen(null); layout(); });
+		button(0,46,col,"All screens",selectedScreens.isEmpty() ? null : ()->{
+			selectedScreens.clear();
+			focusScreen=null;
+			refreshScreenPreview();
+			layout();
+		});
 		if (!cars.isEmpty()) {
 			var car=cars.get(page);
-			if (targetScreen==null) previewScreen=car.get(0);
-			button(0,68,23,"<",page==0 ? null : ()->{focusScreen(cars.get(--page).get(0)); layout();});
-			button(24,68,col-48,"Car "+(car.get(0).car()+1),null);
-			button(col-23,68,23,">",page+1>=pages ? null : ()->{focusScreen(cars.get(++page).get(0)); layout();});
+			int carIndex=car.get(0).car();
+			int carTotal=groups.get(carIndex).size();
+			int carSel=0;
+			for (Slot sc:groups.get(carIndex)) if (selectedScreens.contains(sc)) carSel++;
+			if (focusScreen==null) previewScreen=car.get(0);
+			button(0,68,23,"<",page==0 ? null : ()->{
+				page--;
+				if (focusScreen==null) previewScreen=cars.get(page).get(0);
+				layout();
+			});
+			String carLabel="Car "+(carIndex+1)+(carSel>0 ? " ("+carSel+"/"+carTotal+")" : "");
+			button(24,68,col-48,carLabel,()->{ toggleCarScreens(carIndex,car); layout(); });
+			button(col-23,68,23,">",page+1>=pages ? null : ()->{
+				page++;
+				if (focusScreen==null) previewScreen=cars.get(page).get(0);
+				layout();
+			});
 			int rows=(car.size()+1)/2;
 			for (int i=0;i<car.size();i++) {
 				Slot screen=car.get(i);
-				button(i/rows*(col/2),90+i%rows*22,col/2-1,screen.position()+(s.screens.containsKey(screen.key()) ? " *" : ""),
-						screen.equals(targetScreen) ? null : ()->{focusScreen(screen); layout();});
+				boolean sel=selectedScreens.contains(screen);
+				String label=(sel ? "[x] " : "")+screen.position()+(s.screens.containsKey(screen.key()) ? " *" : "");
+				button(i/rows*(col/2),90+i%rows*22,col/2-1,label,()->{ toggleScreen(screen); layout(); });
 			}
 		}
 		button(0,footer,col,"Back",this::back);
-		String key=targetKey();
 		int cell=(width-screenColumn)/3;
-		if (targetScreen==null) {
+		if (selectedScreens.isEmpty()) {
 			button(0,footer-22,col,confirmReset ? "Confirm reset" : "Reset overrides",s.screens.isEmpty() ? null : ()->{
-				if (confirmReset) { s.screens.clear(); focusScreen(null); }
+				if (confirmReset) { s.screens.clear(); refreshScreenPreview(); }
 				else confirmReset=true;
 				layout();
 			});
-		} else button(0,footer-22,col,"Use shared content",!s.screens.containsKey(key) ? null : ()->{
-			s.screens.remove(key); focusScreen(targetScreen); layout();
+		} else button(0,footer-22,col,"Use shared content",!anySelectedCustom() ? null : ()->{
+			s.resetScreens(targetKeys());
+			refreshScreenPreview();
+			layout();
 		});
 		button(screenColumn,footer,cell-1,"GIF playlist",()->{
 			returnToScreens=true;
-			pick(MEDIA,"");
+			pick(PACKS,"");
 			layout();
 		});
 		button(screenColumn+cell,footer,cell-1,"Script",()->{
 			returnToScreens=true;
-			pick(SCRIPTS,s.script(key));
+			pick(SCRIPTS,Objects.toString(commonScript(),""));
 			layout();
 		});
 		button(screenColumn+cell*2,footer,cell,"Preview",()->{
@@ -517,14 +638,53 @@ public final class PassengerScreen extends MTRScreenBase {
 		});
 	}
 
+	private static String packName(String id) {
+		return id.replaceFirst("^file/","").replaceFirst("(?i)[.]zip$","");
+	}
+
+	private void packChoices(int footer) {
+		var packs=new ArrayList<>(PassengerSurfaces.gifPacks().entrySet());
+		int rows=Math.max(1,Math.min(14,(footer-70)/22));
+		pages=Math.max(1,(packs.size()+rows-1)/rows);
+		page=Math.min(page,pages-1);
+		var keys=targetKeys();
+		if (packs.isEmpty()) status="No GIFs found";
+		for (int i=page*rows;i<Math.min((page+1)*rows,packs.size());i++) {
+			var pack=packs.get(i);
+			long allCount=0, anyCount=0;
+			for (String item:pack.getValue()) {
+				int hits=0;
+				for (String k:keys) if (s.playlist(k).contains(item)) hits++;
+				if (hits==keys.size()) allCount++;
+				if (hits>0) anyCount++;
+			}
+			String countLabel=allCount==anyCount ? allCount+"/"+pack.getValue().size()
+					: allCount+"~"+anyCount+"/"+pack.getValue().size();
+			String label=packName(pack.getKey())+"   ("+countLabel+")";
+			button(0,46+i%rows*22,width,label,()->{
+				mediaPack=pack.getKey();
+				packPage=page;
+				pick(MEDIA,"");
+				layout();
+			});
+		}
+		button(width*2/3,footer-23,width/3,"Clear playlist",!anyPlaylistNonEmpty() ? null : ()->{
+			s.clearPlaylists(keys);
+			layout();
+		});
+		if (pages>1) pageButtons(footer);
+	}
+
 	private void choices(int footer) {
+		if (picker.equals(PACKS)) { packChoices(footer); return; }
 		if (scriptPicker()) { scriptChoices(footer); return; }
 		if (picker.equals(SCREENS)) { screenChoices(footer); return; }
 		boolean loading=picker.equals("presets"), pool=picker.equals(POOL);
 		String folder=pool ? POSTERS : picker;
 		List<String> entries;
 		try {
-			entries=loading ? presets.names() : PassengerSurfaces.assets(folder);
+			entries=loading ? presets.names() : picker.equals(MEDIA)
+					? PassengerSurfaces.gifPacks().getOrDefault(mediaPack,List.of()) : PassengerSurfaces.assets(folder);
 		} catch (IOException e) { entries=List.of(); status="Cannot read presets"; }
 		int rows=loading ? Math.min(14,Math.max(1,(footer-52)/22)) : thumbnails.size();
 		pages=Math.max(1,(entries.size()+rows-1)/rows);
@@ -543,6 +703,12 @@ public final class PassengerScreen extends MTRScreenBase {
 		}
 		if (entries.isEmpty() && status.isEmpty()) status=loading ? "No saved presets" : picker.equals(MEDIA) ? "No GIFs found" : "No images found";
 		if (!targets.isEmpty()) {
+			if (targets.size()>1) {
+				int x=width*2/3+4,w=width/3-5;
+				button(x,46,22,"<",posterIndex==0 ? null : ()->{posterIndex--; layout();});
+				button(x+23,46,w-46,(posterIndex+1)+" / "+targets.size(),null);
+				button(x+w-22,46,22,">",posterIndex+1>=targets.size() ? null : ()->{posterIndex++; layout();});
+			}
 			sizingButton(targets,width*2/3+4,footer-46,width/3-5,"Resize");
 			button(width*2/3+4,footer-24,width/3-5,"Clear",()->{
 				assignPoster("");
@@ -556,7 +722,7 @@ public final class PassengerScreen extends MTRScreenBase {
 		if (picker.equals(MEDIA) || picker.equals(WALL)) {
 			boolean gif=picker.equals(MEDIA);
 			button(width*2/3+4,footer-24,width/3-5,gif ? "Clear playlist" : "Default wallpaper",()->{
-				if (gif) s.editPlaylist(targetKey()).clear();
+				if (gif) s.clearPlaylists(targetKeys());
 				else s.wallpaper="";
 				selected="";
 				layout();
@@ -574,7 +740,8 @@ public final class PassengerScreen extends MTRScreenBase {
 		if (picker.equals("presets")) {
 			try {
 				s=presets.load(item);
-				targetScreen=null;
+				selectedScreens.clear();
+				focusScreen=null;
 				nameField.setText2(item);
 				status="Preset loaded. Save to apply to this depot.";
 			} catch (IOException e) { status="Cannot load preset"; }
@@ -583,7 +750,7 @@ public final class PassengerScreen extends MTRScreenBase {
 		}
 		selected=item;
 		switch (picker) {
-			case MEDIA -> { var list=s.editPlaylist(targetKey()); if (!list.remove(item)) list.add(item); }
+			case MEDIA -> s.toggleMedia(targetKeys(),item);
 			case WALL -> s.wallpaper=item;
 			case POSTERS -> assignPoster(item);
 			case POOL -> {
@@ -596,7 +763,7 @@ public final class PassengerScreen extends MTRScreenBase {
 	}
 
 	@Override public void onClose2() {
-		if (preview || !picker.isEmpty()) back();
+		if (preview || !picker.isEmpty()) pickerBack();
 		else if (size!=null) { size=null; slotPage=0; layout(); }
 		else super.onClose2();
 	}
@@ -606,7 +773,10 @@ public final class PassengerScreen extends MTRScreenBase {
 		int delta=amount>0 ? -1 : 1;
 		if (picker.equals(SCREENS)) {
 			int next=Math.max(0,Math.min(pages-1,page+delta));
-			if (page!=next) { page=next; focusScreen(screenPages.get(page).get(0)); }
+			if (page!=next) {
+				page=next;
+				if (focusScreen==null && !screenPages.isEmpty()) previewScreen=screenPages.get(page).get(0);
+			}
 		} else if (picker.isEmpty()) slotPage=Math.max(0,Math.min(pages-1,slotPage+delta));
 		else page=Math.max(0,Math.min(pages-1,page+delta));
 		layout();
@@ -621,30 +791,44 @@ public final class PassengerScreen extends MTRScreenBase {
 	@Override public void render(GraphicsHolder g,int x,int y,float delta) {
 		renderBackground(g);
 		int center=getWidthMapped()/2;
-		Slot slot=targets.isEmpty() ? null : targets.get(0);
+		Slot slot=targets.isEmpty() ? null : targets.get(posterIndex);
 		String title=picker.equals(POOL) ? "Image pool" : size!=null ? size+"   ·   Individual panels" : "Passenger Information";
-		if (picker.equals(SCREENS)) title="Choose a screen";
-		if (scriptPicker()) title=picker.equals(ROUTE_SCRIPTS) ? "Route script" : "Multimedia script";
+		String targetSuffix=selectedScreens.size()>1 ? "   ·   "+selectedScreens.size()+" screens" : "";
+		if (picker.equals(SCREENS)) title=selectedScreens.size()>1 ? "Choose screens ("+selectedScreens.size()+" selected)" : "Choose screens";
+		if (picker.equals(PACKS)) title="GIF playlist   /   Resource packs"+targetSuffix;
+		if (picker.equals(MEDIA)) {
+			var commonPl=commonPlaylist();
+			String plInfo=commonPl!=null ? commonPl.size()+" GIFs selected" : "Mixed GIFs";
+			title=packName(mediaPack)+"   /   "+plInfo+targetSuffix;
+		}
+		if (scriptPicker()) title=(picker.equals(ROUTE_SCRIPTS) ? "Route script" : "Multimedia script"+targetSuffix);
 		if (slot!=null) title=targets.size()==1 ? slot.label() : slot.size()+"   ·   All "+targets.size()+" panels";
+		while (title.length()>1 && GraphicsHolder.getTextWidth(title)>width) title=title.substring(0,title.length()-1);
 		g.drawCenteredText(title,center,6,-1);
 		int h=getHeightMapped()-78;
 		if (preview) {
 			long id=previewIds.isEmpty() ? 0 : previewIds.get(previewIndex);
 			if (tab==0) {
-				draw(g,PassengerTextures.map(snapshot,id,0,"",PassengerSurfaces.previewPaper(previewCars)),center,45+h/2,getWidthMapped()-16,h,9,UV.FULL);
+				var format=PassengerSurfaces.previewFormat(previewCars);
+				draw(g,PassengerTextures.map(snapshot,id,0,"",format),center,45+h/2,getWidthMapped()-16,h,format.ratio(),UV.FULL);
 				var script=PassengerTextures.routeOverlay(snapshot,0,bootTime,null,id);
-				if (script!=null) draw(g,script,center,45+h/2,getWidthMapped()-16,h,9,UV.FULL);
+				if (script!=null) draw(g,script,center,45+h/2,getWidthMapped()-16,h,format.ratio(),UV.FULL);
 			} else drawScreen(g,center,45+h/2,getWidthMapped()-16,h);
 		} else if (picker.equals(SCREENS)) {
 			int footer=getHeightMapped()-24;
 			int cx=left+(width+screenColumn)/2;
-			String key=targetKey();
-			String name=targetScreen==null ? "All screens" : targetScreen.screenName()+(s.screens.containsKey(key) ? "  /  Custom" : "  /  Shared");
+			String name;
+			if (selectedScreens.isEmpty()) name="All screens";
+			else if (selectedScreens.size()==1) name=focusScreen.screenName()+(s.screens.containsKey(focusKey()) ? "  /  Custom" : "  /  Shared");
+			else name=selectedScreens.size()+" screens"+(allSelectedCustom() ? "  /  Custom" : anySelectedCustom() ? "  /  Mixed" : "  /  Shared");
 			g.drawCenteredText(name,cx,48,-1);
 			int available=footer-79;
 			drawScreen(g,cx,60+available/2,width-screenColumn,available);
-			String script=s.script(key);
-			String summary=s.playlist(key).size()+" GIFs"+(script.isEmpty() ? "" : "  /  "+script.substring(script.lastIndexOf('/')+1));
+			var commonPl=commonPlaylist();
+			String commonSc=commonScript();
+			String gifText=commonPl!=null ? commonPl.size()+" GIFs" : "Mixed GIFs";
+			String scText=commonSc==null ? "  /  Mixed scripts" : commonSc.isEmpty() ? "" : "  /  "+commonSc.substring(commonSc.lastIndexOf('/')+1);
+			String summary=gifText+scText;
 			if (screenSlots.isEmpty()) summary="No physical screens";
 			int space=width-screenColumn-4;
 			while (summary.length()>1 && GraphicsHolder.getTextWidth(summary)>space) summary=summary.substring(0,summary.length()-1);
@@ -663,10 +847,15 @@ public final class PassengerScreen extends MTRScreenBase {
 					previewedPoster=focus;
 					posterPreview=PassengerSurfaces.preview(slot,focus,s.sizing(slot.key()));
 				}
-				int available=h-46;
+				int top=targets.size()>1 ? 70 : 46;
+				int available=Math.max(1,getHeightMapped()-top-74);
 				double scale=Math.min((width/3.0-8)/slot.width(),(double)available/slot.height());
 				double w=slot.width()*scale, height=slot.height()*scale;
-				double x0=left+width*5/6-w/2, y0=45+(available-height)/2;
+				double cx=left+width*5/6.0,cy=top+available/2.0;
+				double zoom=drawCabin(g,slot,cx,cy,w,height);
+				w*=zoom;
+				height*=zoom;
+				double x0=cx-w/2, y0=cy-height/2;
 				for (var tile:posterPreview) {
 					UV rect=tile.bounds();
 					drawRegion(g,tile.texture(),x0+rect.u1()*w,y0+rect.v1()*height,
@@ -686,15 +875,19 @@ public final class PassengerScreen extends MTRScreenBase {
 		super.render(g,x,y,delta);
 	}
 
+	private double drawCabin(GraphicsHolder g,Slot slot,double cx,double cy,double w,double h) {
+		var cabin=PassengerSurfaces.cabin(slot);
+		if (cabin==null) return 1;
+		drawRegion(g,cabin,cx-w/2,cy-h/2,cx+w/2,cy+h/2,UV.FULL);
+		return CabinPreview.SCREEN_SCALE;
+	}
+
 	private void drawScreen(GraphicsHolder g,int cx,int cy,int maxWidth,int maxHeight) {
 		var layers=PassengerTextures.display(snapshot,bootTime);
 		double w=Math.min(maxWidth,Math.max(1,maxHeight)*16.0/9)/2,h=w*9/16;
-		var cabin=PassengerSurfaces.cabin(previewScreen);
-		if (cabin!=null) {
-			drawRegion(g,cabin,cx-w,cy-h,cx+w,cy+h,UV.FULL);
-			w*=CabinPreview.SCREEN_SCALE;
-			h*=CabinPreview.SCREEN_SCALE;
-		}
+		double zoom=drawCabin(g,previewScreen,cx,cy,2*w,2*h);
+		w*=zoom;
+		h*=zoom;
 		drawRegion(g,layers.base(),cx-w,cy-h,cx+w,cy+h,UV.FULL);
 		if (layers.script()!=null) drawRegion(g,layers.script(),cx-w,cy-h,cx+w,cy+h,UV.FULL);
 		var mark=PassengerDisplay.WATERMARK;
@@ -702,13 +895,26 @@ public final class PassengerScreen extends MTRScreenBase {
 	}
 
 	private String marker(String item) {
-		int order=picker.equals(MEDIA) ? s.playlist(targetKey()).indexOf(item) : -1;
+		if (picker.equals(MEDIA)) {
+			var keys=targetKeys();
+			int hits=0, order=-2;
+			for (String key:keys) {
+				int idx=s.playlist(key).indexOf(item);
+				if (idx>=0) {
+					hits++;
+					if (order==-2) order=idx;
+					else if (order!=idx) order=-1;
+				}
+			}
+			if (hits==0) return "";
+			if (hits<keys.size()) return "~";
+			return order>=0 ? Integer.toString(order+1) : "✓";
+		}
 		boolean checked=switch (picker) {
-			case MEDIA -> order>=0;
 			case POOL -> s.posterPool==null || s.posterPool.contains(item);
 			default -> item.equals(selected);
 		};
-		return !checked ? "" : order<0 ? "✓" : Integer.toString(order+1);
+		return checked ? "✓" : "";
 	}
 
 	private void drawThumbnail(GraphicsHolder g,ButtonWidgetExtension thumb,int index,int mx,int my) {
@@ -716,17 +922,18 @@ public final class PassengerScreen extends MTRScreenBase {
 		boolean hover=thumb.isMouseOver2(mx,my) || thumb.isFocused2();
 		String mark=markers[index];
 		boolean checked=!mark.isEmpty();
+		boolean partial=mark.equals("~");
 		int x=thumb.getX2(), y=thumb.getY2(), w=thumb.getWidth2(), h=thumb.getHeight2();
 		GuiDrawing d=new GuiDrawing(g);
 		d.beginDrawingRectangle();
-		d.drawRectangle(x,y,x+w,y+h,hover ? -1 : checked ? 0xff75db72 : 0xff686868);
+		d.drawRectangle(x,y,x+w,y+h,hover ? -1 : partial ? 0xffd9a73a : checked ? 0xff75db72 : 0xff686868);
 		d.drawRectangle(x+2,y+2,x+w-2,y+h-2,0xff181818);
 		d.finishDrawingRectangle();
 		drawAsset(g,item,x+w/2,y+h/2,w-6,h-6);
 		if (checked) {
 			int labelWidth=GraphicsHolder.getTextWidth(mark)+6;
 			d.beginDrawingRectangle();
-			d.drawRectangle(x+2,y+2,x+2+labelWidth,y+15,0xff206532);
+			d.drawRectangle(x+2,y+2,x+2+labelWidth,y+15,partial ? 0xff805a10 : 0xff206532);
 			d.finishDrawingRectangle();
 			g.drawCenteredText(mark,x+2+labelWidth/2,y+4,-1);
 		}

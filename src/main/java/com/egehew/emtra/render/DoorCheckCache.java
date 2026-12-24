@@ -1,5 +1,8 @@
 package com.egehew.emtra.render;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Arrays;
 
@@ -20,15 +23,19 @@ import org.mtr.mod.render.PositionAndRotation;
  */
 public final class DoorCheckCache {
 
-	private static final long TTL_NANOS = 50_000_000L;
+	private static final long TTL_NANOS = 150_000_000L;
 	private static final Vector3d UNIT_Z = new Vector3d(0, 0, 1);
-	private static final int TABLE_SIZE = 2048;
+	private static final int TABLE_SIZE = 4096;
 	private static final int TABLE_MASK = TABLE_SIZE - 1;
 	private static final Slot[] TABLE = new Slot[TABLE_SIZE];
 
-	private enum Scan { MTR, JCM, METROPOLIS }
-	private static Slot pendingMtr, pendingJcm, pendingMetro;
-	private static long tick;
+	private enum Scan { MTR, JCM, METROPOLIS, FANGSU }
+	private static Slot pendingMtr, pendingJcm, pendingMetro, pendingFangsu;
+	private static BlockEntity lastFangsuEntity;
+	private static Class<?> fangsuDoorClass;
+	private static MethodHandle fangsuIsLocked;
+	private static MethodHandle fangsuSetDoorValue;
+	private static boolean fangsuLookupDone;
 	private static final ArrayList<Slot> WITH_DOORS = new ArrayList<>();
 
 	private static FangsuReads fangsu;
@@ -46,7 +53,8 @@ public final class DoorCheckCache {
 	}
 
 	public static void beginFrame() {
-		pendingMtr = pendingJcm = pendingMetro = null;
+		pendingMtr = pendingJcm = pendingMetro = pendingFangsu = null;
+		lastFangsuEntity = null;
 		frameActive = EmtraClientConfig.RENDER_OPTIMIZATIONS;
 		renderThread = frameActive ? Thread.currentThread() : null;
 		if (!frameActive) {
@@ -60,10 +68,8 @@ public final class DoorCheckCache {
 		frameNanos = System.nanoTime();
 		final ClientWorld world = MinecraftClient.getInstance().getWorldMapped();
 		final Object current = world == null ? null : world.data;
-		final long time = world == null ? 0 : world.getTime();
-		if (frameWorldData != current || tick != time) clearDoors();
-		tick = time;
 		if (frameWorldData != current) {
+			clearDoors();
 			for (Slot slot : TABLE) slot.worldData = null;
 			frameWorldData = current;
 		}
@@ -73,7 +79,8 @@ public final class DoorCheckCache {
 	public static void endFrame() {
 		frameActive = false;
 		renderThread = null;
-		pendingMtr = pendingJcm = pendingMetro = null;
+		pendingMtr = pendingJcm = pendingMetro = pendingFangsu = null;
+		lastFangsuEntity = null;
 		lastPose = null;
 	}
 
@@ -161,7 +168,15 @@ public final class DoorCheckCache {
 	public static int beginMtr(double minX, double maxX, double minY, double maxY, double minZ, double maxZ, double value) {
 		pendingMtr = null;
 		if (!frameActive || frameWorldData == null) return -1;
-		return lookup(minX, maxX, minY, maxY, minZ, maxZ, value, Scan.MTR);
+		return lookup(minX, maxX, minY, maxY, minZ, maxZ, 1, 2, value, Scan.MTR);
+	}
+
+	public static int beginFangsu(double minX, double maxX, double minY, double maxY, double minZ, double maxZ,
+			int radiusXZ, int radiusY, double value) {
+		pendingFangsu = null;
+		lastFangsuEntity = null;
+		if (!frameActive || frameWorldData == null || renderThread != Thread.currentThread()) return -1;
+		return lookup(minX, maxX, minY, maxY, minZ, maxZ, radiusXZ, radiusY, value, Scan.FANGSU);
 	}
 
 	/** Only negative scans are reusable. A platform may have a door with a live setOpenState call. */
@@ -169,7 +184,7 @@ public final class DoorCheckCache {
 		if (Thread.currentThread() != renderThread) return false;
 		pendingMetro = null;
 		return frameWorldData != null && world.data == frameWorldData
-				&& lookup(minX, maxX, minY, maxY, minZ, maxZ, 0, Scan.METROPOLIS) == 0;
+				&& lookup(minX, maxX, minY, maxY, minZ, maxZ, 1, 2, 0, Scan.METROPOLIS) == 0;
 	}
 
 	public static void finishMetro(boolean platform) {
@@ -179,9 +194,14 @@ public final class DoorCheckCache {
 	}
 
 	private static int lookup(double minX, double maxX, double minY, double maxY, double minZ, double maxZ, double value, Scan scan) {
+		return lookup(minX, maxX, minY, maxY, minZ, maxZ, 1, 2, value, scan);
+	}
+
+	private static int lookup(double minX, double maxX, double minY, double maxY, double minZ, double maxZ,
+			int radiusXZ, int radiusY, double value, Scan scan) {
 		final Object worldData = frameWorldData;
-		final double sx0 = minX - 1.0, sy0 = minY - 2.0, sz0 = minZ - 1.0;
-		final double sx1 = maxX + 1.0, sy1 = maxY + 2.0, sz1 = maxZ + 1.0;
+		final double sx0 = minX - radiusXZ, sy0 = minY - radiusY, sz0 = minZ - radiusXZ;
+		final double sx1 = maxX + radiusXZ, sy1 = maxY + radiusY, sz1 = maxZ + radiusXZ;
 		// Level trains have an exactly four-block Y span. Simulate the inclusive
 		// step instead of discarding every such query as a rounding edge case.
 		final int bx0 = (int) Math.floor(sx0);
@@ -194,14 +214,15 @@ public final class DoorCheckCache {
 
 		final int idx = hash(worldData, scan, bx0, by0, bz0, bx1, by1, bz1) & TABLE_MASK;
 		final Slot slot = TABLE[idx];
-		if (slot.worldData == worldData && slot.scan == scan && slot.tick == tick && frameNanos < slot.expiresNanos
+		if (slot.worldData == worldData && slot.scan == scan && frameNanos < slot.expiresNanos
 				&& slot.bx0 == bx0 && slot.by0 == by0 && slot.bz0 == bz0
 				&& slot.bx1 == bx1 && slot.by1 == by1 && slot.bz1 == bz1) {
-			if (slot.doors == null || slot.doors.isEmpty() || replay(slot, value)) return slot.result ? 1 : 0;
+			if (replay(slot, value)) return slot.result ? 1 : 0;
 		}
 
 		slot.worldData = null; // publish only once the original loop completes
 		if (slot.doors != null) slot.doors.clear();
+		if (slot.fangsuDoors != null) slot.fangsuDoors.clear();
 		slot.scan = scan;
 		slot.bx0 = bx0;
 		slot.by0 = by0;
@@ -209,20 +230,74 @@ public final class DoorCheckCache {
 		slot.bx1 = bx1;
 		slot.by1 = by1;
 		slot.bz1 = bz1;
-		if (scan == Scan.METROPOLIS) pendingMetro = slot;
+		if (scan == Scan.FANGSU) pendingFangsu = slot;
+		else if (scan == Scan.METROPOLIS) pendingMetro = slot;
 		else if (scan == Scan.JCM) pendingJcm = slot;
 		else pendingMtr = slot;
 		return -1;
 	}
 
 	private static boolean replay(Slot slot, double value) {
-		for (int i = 0; i < slot.doors.size(); i++) {
-			if (slot.doors.get(i).isRemoved()) return false;
+		final boolean hasMtr = slot.doors != null && !slot.doors.isEmpty();
+		final boolean hasFangsu = slot.fangsuDoors != null && !slot.fangsuDoors.isEmpty();
+		if (!hasMtr && !hasFangsu) return true;
+		if (hasMtr) {
+			for (int i = 0, n = slot.doors.size(); i < n; i++) {
+				if (slot.doors.get(i).isRemoved()) return false;
+			}
 		}
-		for (int i = 0; i < slot.doors.size(); i++) {
-			((BlockPSDAPGDoorBase.BlockEntityBase) slot.doors.get(i).data).setDoorValue(value);
+		if (hasFangsu) {
+			if (fangsuIsLocked == null || fangsuSetDoorValue == null) return false;
+			for (int i = 0, n = slot.fangsuDoors.size(); i < n; i++) {
+				final FangsuDoor door = slot.fangsuDoors.get(i);
+				if (door.entity.isRemoved()) return false;
+				try {
+					final boolean locked = (boolean) fangsuIsLocked.invokeExact(door.entity.data);
+					if (locked != door.locked) return false;
+				} catch (Throwable ignored) {
+					return false;
+				}
+			}
+		}
+		if (hasMtr) {
+			for (int i = 0, n = slot.doors.size(); i < n; i++) {
+				((BlockPSDAPGDoorBase.BlockEntityBase) slot.doors.get(i).data).setDoorValue(value);
+			}
+		}
+		if (hasFangsu) {
+			final float fValue = (float) value;
+			for (int i = 0, n = slot.fangsuDoors.size(); i < n; i++) {
+				final FangsuDoor door = slot.fangsuDoors.get(i);
+				if (!door.locked && door.animated) {
+					try {
+						fangsuSetDoorValue.invokeExact(door.entity.data, fValue);
+					} catch (Throwable ignored) {
+						return false;
+					}
+				}
+			}
 		}
 		return true;
+	}
+
+	private static boolean ensureFangsuHandles(Object data) {
+		if (fangsuLookupDone) return fangsuDoorClass != null && fangsuDoorClass.isInstance(data);
+		fangsuLookupDone = true;
+		try {
+			final Class<?> iface = Class.forName("com.fangsu.blockEntities.IPlatformDoor", false, data.getClass().getClassLoader());
+			final MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+			fangsuIsLocked = lookup.findVirtual(iface, "isLocked", MethodType.methodType(boolean.class))
+					.asType(MethodType.methodType(boolean.class, Object.class));
+			fangsuSetDoorValue = lookup.findVirtual(iface, "setDoorValue", MethodType.methodType(void.class, float.class))
+					.asType(MethodType.methodType(void.class, Object.class, float.class));
+			fangsuDoorClass = iface;
+			return iface.isInstance(data);
+		} catch (Throwable ignored) {
+			fangsuDoorClass = null;
+			fangsuIsLocked = null;
+			fangsuSetDoorValue = null;
+			return false;
+		}
 	}
 
 	public static void rememberDoor(BlockEntity entity) {
@@ -240,6 +315,74 @@ public final class DoorCheckCache {
 		slot.doors.add(entity);
 	}
 
+	public static void rememberFangsuMtrDoor(BlockEntity entity) {
+		final Slot slot = pendingFangsu;
+		if (slot == null) return;
+		if (entity == null || !(entity.data instanceof BlockPSDAPGDoorBase.BlockEntityBase)) {
+			pendingFangsu = null;
+			return;
+		}
+		if (slot.doors == null) slot.doors = new ArrayList<>(4);
+		if (!slot.tracked) {
+			WITH_DOORS.add(slot);
+			slot.tracked = true;
+		}
+		slot.doors.add(entity);
+	}
+
+	public static void rememberFangsuLock(boolean locked) {
+		final Slot slot = pendingFangsu;
+		if (slot == null) return;
+		final BlockEntity entity = lastFangsuEntity;
+		if (entity == null || entity.data == null || !ensureFangsuHandles(entity.data)) {
+			pendingFangsu = null;
+			return;
+		}
+		if (slot.fangsuDoors == null) slot.fangsuDoors = new ArrayList<>(4);
+		if (!slot.tracked) {
+			WITH_DOORS.add(slot);
+			slot.tracked = true;
+		}
+		slot.fangsuDoors.add(new FangsuDoor(entity, locked, false));
+	}
+
+	public static void rememberFangsuAnim(BlockEntity entity) {
+		final Slot slot = pendingFangsu;
+		if (slot == null) return;
+		if (entity == null || entity.data == null) {
+			pendingFangsu = null;
+			return;
+		}
+		if (!ensureFangsuHandles(entity.data)) return;
+		if (slot.fangsuDoors != null) {
+			for (int i = slot.fangsuDoors.size() - 1; i >= 0; i--) {
+				final FangsuDoor door = slot.fangsuDoors.get(i);
+				if (door.entity.data == entity.data) {
+					door.animated = true;
+					return;
+				}
+			}
+		} else {
+			slot.fangsuDoors = new ArrayList<>(4);
+		}
+		if (!slot.tracked) {
+			WITH_DOORS.add(slot);
+			slot.tracked = true;
+		}
+		slot.fangsuDoors.add(new FangsuDoor(entity, false, true));
+	}
+
+	public static void abortFangsu() {
+		pendingFangsu = null;
+	}
+
+	public static boolean finishFangsu(boolean result) {
+		publish(pendingFangsu, result);
+		pendingFangsu = null;
+		lastFangsuEntity = null;
+		return result;
+	}
+
 	/**
 	 * FangSu checks every position for IPlatformDoor before testing the block. Reuse a state
 	 * only after that position returned a null entity. A live entity may be locked, replaced,
@@ -253,8 +396,14 @@ public final class DoorCheckCache {
 
 	public static BlockEntity fangsuEntity(ClientWorld world, BlockPos pos) {
 		if (renderThread != Thread.currentThread() || world.data != frameWorldData || fangsu == null
-				|| fangsu.probe != pos) return world.getBlockEntity(pos);
-		return fangsu.entity(world, pos);
+				|| fangsu.probe != pos) {
+			final BlockEntity entity = world.getBlockEntity(pos);
+			lastFangsuEntity = entity;
+			return entity;
+		}
+		final BlockEntity entity = fangsu.entity(world, pos);
+		lastFangsuEntity = entity;
+		return entity;
 	}
 
 	private static final class FangsuReads {
@@ -307,7 +456,8 @@ public final class DoorCheckCache {
 		for (int i = 0; i < WITH_DOORS.size(); i++) {
 			final Slot slot = WITH_DOORS.get(i);
 			slot.worldData = null;
-			slot.doors.clear();
+			if (slot.doors != null) slot.doors.clear();
+			if (slot.fangsuDoors != null) slot.fangsuDoors.clear();
 			slot.tracked = false;
 		}
 		WITH_DOORS.clear();
@@ -328,7 +478,6 @@ public final class DoorCheckCache {
 		if (slot == null) return;
 		slot.worldData = frameWorldData;
 		slot.result = result;
-		slot.tick = tick;
 		slot.expiresNanos = frameNanos + TTL_NANOS;
 	}
 
@@ -393,13 +542,26 @@ public final class DoorCheckCache {
 		return h ^ (h >>> 16);
 	}
 
+	private static final class FangsuDoor {
+		final BlockEntity entity;
+		final boolean locked;
+		boolean animated;
+
+		FangsuDoor(BlockEntity entity, boolean locked, boolean animated) {
+			this.entity = entity;
+			this.locked = locked;
+			this.animated = animated;
+		}
+	}
+
 	private static final class Slot {
 		Object worldData;
 		Scan scan;
 		int bx0, by0, bz0, bx1, by1, bz1;
 		boolean result;
-		long expiresNanos, tick;
+		long expiresNanos;
 		ArrayList<BlockEntity> doors;
+		ArrayList<FangsuDoor> fangsuDoors;
 		boolean tracked;
 	}
 

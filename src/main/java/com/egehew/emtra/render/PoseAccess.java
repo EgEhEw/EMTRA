@@ -1,5 +1,6 @@
 package com.egehew.emtra.render;
 
+import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.mtr.mapping.mapper.GraphicsHolder;
 
@@ -18,9 +19,10 @@ public final class PoseAccess {
 	private static MethodHandle matrixStack;
 	private static MethodHandle last;
 	private static MethodHandle pose;
+	private static MethodHandle normal;
 	private static boolean failed;
 
-	public static Matrix4f pose(GraphicsHolder graphicsHolder) {
+	public static Object last(GraphicsHolder graphicsHolder) {
 		if (failed || graphicsHolder == null) {
 			return null;
 		}
@@ -29,12 +31,42 @@ public final class PoseAccess {
 				resolve();
 			}
 			final Object stack = matrixStack.invoke(graphicsHolder);
-			return stack == null ? null : (Matrix4f) pose.invoke(last.invoke(stack));
+			return stack == null ? null : last.invoke(stack);
 		} catch (Throwable e) {
 			failed = true;
 			System.err.println("[EMTRA] Pose access unavailable: " + e);
 			return null;
 		}
+	}
+
+	public static Matrix4f poseOf(Object poseEntry) {
+		if (failed || poseEntry == null) {
+			return null;
+		}
+		try {
+			return (Matrix4f) pose.invoke(poseEntry);
+		} catch (Throwable e) {
+			failed = true;
+			System.err.println("[EMTRA] Pose access unavailable: " + e);
+			return null;
+		}
+	}
+
+	public static Matrix3f normalOf(Object poseEntry) {
+		if (failed || poseEntry == null || normal == null) {
+			return null;
+		}
+		try {
+			return (Matrix3f) normal.invoke(poseEntry);
+		} catch (Throwable e) {
+			failed = true;
+			System.err.println("[EMTRA] Normal pose access unavailable: " + e);
+			return null;
+		}
+	}
+
+	public static Matrix4f pose(GraphicsHolder graphicsHolder) {
+		return poseOf(last(graphicsHolder));
 	}
 
 	private static void resolve() throws Exception {
@@ -54,12 +86,17 @@ public final class PoseAccess {
 			throw new IllegalStateException("PoseStack.last() not found");
 		}
 		for (final Method method : poseClass.getMethods()) {
-			if (method.getParameterCount() == 0 && method.getReturnType() == Matrix4f.class) {
-				pose = MethodHandles.publicLookup().unreflect(method);
-				return;
+			if (method.getParameterCount() == 0) {
+				if (method.getReturnType() == Matrix4f.class && pose == null) {
+					pose = MethodHandles.publicLookup().unreflect(method);
+				} else if (method.getReturnType() == Matrix3f.class && normal == null) {
+					normal = MethodHandles.publicLookup().unreflect(method);
+				}
 			}
 		}
-		throw new IllegalStateException("PoseStack.Pose.pose() not found");
+		if (pose == null) {
+			throw new IllegalStateException("PoseStack.Pose.pose() not found");
+		}
 	}
 
 	private PoseAccess() {

@@ -23,7 +23,10 @@ import java.util.function.Supplier;
 
 /** The render thread owns identifiers and uploads. Workers only see immutable route snapshots. */
 public final class PassengerTextures {
-	private record Diagram(List<SimplifiedRoute> lines, long platform, String number, long active,
+	public record MapFormat(Paint paper,int width) {
+		public double ratio() { return width/(double)RouteDiagram.HEIGHT; }
+	}
+	private record Diagram(int width,List<SimplifiedRoute> lines, long platform, String number, long active,
 			Paint paper, boolean digital, boolean roundBadge, int font, boolean reverse, boolean above, boolean alternating, boolean transfers, boolean badges) {}
 	private record Frame(int phase,long minute,int brightness,int ips,String wallpaper,PassengerSettings.BootStyle style) {}
 	private static final ExecutorService WORKER=worker("EMTRA passenger displays");
@@ -32,17 +35,19 @@ public final class PassengerTextures {
 	private static final ExecutorService CABIN_WORKER=worker("EMTRA cabin preview");
 	private static Future<Map<String,BufferedImage>> cabinImages;
 	private static JsonObject cabinManifest;
+	private static long lastCabin;
 	private record CabinKey(String model,String atlas,String face) {}
 
 	// Cache only the most recently requested model. Discard its atlas as soon as all views are projected.
 	static Identifier cabin(JsonObject root,SurfaceLayout.Slot screen) {
+		lastCabin=System.nanoTime();
 		String model=root.get("model").getAsString();
 		var key=new CabinKey(model,screen.atlas(),screen.face());
 		sweep();
 		Entry cached=CACHE.get(key);
 		if (cached!=null) return touch(cached);
 		if (root!=cabinManifest) {
-			if (cabinImages!=null) cabinImages.cancel(false);
+			if (cabinImages!=null) cabinImages.cancel(true);
 			cabinManifest=root;
 			cabinImages=CABIN_WORKER.submit(()->{
 				Map<String,BufferedImage> images=new HashMap<>();
@@ -79,12 +84,12 @@ public final class PassengerTextures {
 		});
 	}
 	private static final Map<Object,Entry> CACHE = new LinkedHashMap<>(32,0.75f,true);
-	private record MediaKey(String name,PassengerDisplay.Effects effects) {
-		MediaKey(String name,PassengerSettings s) { this(name,new PassengerDisplay.Effects(s.ips,s.brightness)); }
+	private record MediaKey(String name,PassengerDisplay.Effects effects,boolean thumbnail) {
+		MediaKey(String name,PassengerSettings s) { this(name,new PassengerDisplay.Effects(s.ips,s.brightness),false); }
 	}
 	private record Slide(MediaKey key,Session session) {}
 	// Settings are immutable while published. The cursors never keep the weak key alive.
-	private static final Map<Paint,Map<PassengerSettings,MapCursor>> MAPS=new HashMap<>();
+	private static final Map<MapFormat,Map<PassengerSettings,MapCursor>> MAPS=new HashMap<>();
 	// MTR rebuilds the vehicle and its settings on network updates. Keep the clock and
 	// writable texture tied to the same trip even when two trains depart together.
 	private record Session(long vehicleId,long departure,boolean preview,String target) {}
@@ -160,10 +165,14 @@ public final class PassengerTextures {
 	private static final Identifier BLACK = new Identifier("emtra","textures/passenger/black.png");
 	private static long nextSweep, nextCleanup;
 
-	public static void clear() {
-		if (cabinImages!=null) cabinImages.cancel(false);
+	private static void releaseCabin() {
+		if (cabinImages!=null) cabinImages.cancel(true);
 		cabinImages=null;
 		cabinManifest=null;
+	}
+
+	public static void clear() {
+		releaseCabin();
 		for (Entry entry : CACHE.values()) release(entry);
 		CACHE.clear();
 		MAPS.clear();
@@ -189,6 +198,7 @@ public final class PassengerTextures {
 		long now=System.nanoTime();
 		if (nextSweep!=0 && now<nextSweep) return;
 		nextSweep=now+1_000_000_000L;
+		if (cabinManifest!=null && now-lastCabin>10_000_000_000L) releaseCabin();
 		if (now>=nextCleanup || nextCleanup==0) {
 			PLAYBACK.values().removeIf(state->now-state.lastUsed>30_000_000_000L);
 			CLIPS.values().removeIf(decode->now-decode.used>10_000_000_000L && decode.job.isDone());
@@ -276,30 +286,30 @@ public final class PassengerTextures {
 		}).texture;
 	}
 
-	public static Identifier vehicleMap(PassengerData data,boolean running,VehicleExtraData extra,Paint background) {
+	public static Identifier vehicleMap(PassengerData data,boolean running,VehicleExtraData extra,MapFormat format) {
 		PassengerSettings s=data.settings();
-		if (s.mode==PassengerSettings.Mode.IMAGE) return map(s,0,0,"",background);
-		if (s.digital && !running) return BLACK;
+		if (s.mode==PassengerSettings.Mode.IMAGE) return map(s,0,0,"",format);
+		if (s.digital && !data.powered(running)) return BLACK;
 		long current=extra.getThisRouteId();
 		if (s.mode==PassengerSettings.Mode.AUTO) {
 			long next=extra.getNextRouteId(),previous=extra.getPreviousRouteId();
 			long route=data.automaticRoute(running,current,next,previous,MinecraftClientData.getInstance().simplifiedRouteIdMap::containsKey);
-			if (!running || route==0) return map(s,route,0,data.depotNumber(),background);
+			if (!running || route==0) return map(s,route,0,data.depotNumber(),format);
 			if (route!=current) {
-				if (route==next) return map(s,next,extra.getNextPlatformId(),extra.getNextRouteNumber(),background);
-				if (route==previous) return map(s,previous,extra.getPreviousPlatformId(),extra.getPreviousRouteNumber(),background);
-				return map(s,route,0,data.depotNumber(),background);
+				if (route==next) return map(s,next,extra.getNextPlatformId(),extra.getNextRouteNumber(),format);
+				if (route==previous) return map(s,previous,extra.getPreviousPlatformId(),extra.getPreviousRouteNumber(),format);
+				return map(s,route,0,data.depotNumber(),format);
 			}
 		}
-		return map(s,current,s.digital && s.progress ? extra.getThisPlatformId() : 0,extra.getThisRouteNumber(),background);
+		return map(s,current,s.digital && s.progress ? extra.getThisPlatformId() : 0,extra.getThisRouteNumber(),format);
 	}
 
-	public static Identifier map(PassengerSettings s,long active,long platform,String number,Paint background) {
-		Paint paper=s.digitalMap() ? RouteDiagram.DEFAULT_PAPER : background;
+	public static Identifier map(PassengerSettings s,long active,long platform,String number,MapFormat format) {
+		Paint paper=s.digitalMap() ? RouteDiagram.DEFAULT_PAPER : format.paper;
 		if (!s.enabled || s.mode==PassengerSettings.Mode.OFF) return s.digitalMap() ? BLACK : blank(paper);
-		if (s.mode==PassengerSettings.Mode.IMAGE) return customMap(s,background);
+		if (s.mode==PassengerSettings.Mode.IMAGE) return customMap(s,format);
 		var data=MinecraftClientData.getInstance();
-		var cursor=MAPS.computeIfAbsent(paper,unused->new WeakHashMap<>()).computeIfAbsent(s,unused->new MapCursor());
+		var cursor=MAPS.computeIfAbsent(format,unused->new WeakHashMap<>()).computeIfAbsent(s,unused->new MapCursor());
 		long progress=s.digital && s.progress ? platform : 0;
 		if (cursor.matches(active,progress,number,s,data)) {
 			if (cursor.entry!=null && cursor.entry.job!=null) cursor.entry=get(cursor.key,null);
@@ -316,28 +326,28 @@ public final class PassengerTextures {
 			}
 		}
 		if (routes.isEmpty()) return s.digital ? BLACK : blank(paper);
-		Diagram key=new Diagram(routes,progress,number,active,paper,s.digital,s.roundBadge,s.font,s.reverse,s.labelsAbove,s.alternating,s.transfers,s.badges);
+		Diagram key=new Diagram(format.width,routes,progress,number,active,paper,s.digital,s.roundBadge,s.font,s.reverse,s.labelsAbove,s.alternating,s.transfers,s.badges);
 		if (!CACHE.containsKey(key) && CACHE.size()>=48) return s.digital ? BLACK : blank(paper);
 		cursor.key=key;
-		cursor.entry=get(key,CACHE.containsKey(key) ? null : diagram(routes,s,active,number,progress,paper));
+		cursor.entry=get(key,CACHE.containsKey(key) ? null : diagram(routes,s,active,number,progress,paper,format.width));
 		return cursor.visible(s.digital);
 	}
 
-	private record CustomMap(String name,PassengerSettings.Sizing sizing,Paint paper) {}
+	private record CustomMap(String name,PassengerSettings.Sizing sizing,MapFormat format) {}
 
-	private static Identifier customMap(PassengerSettings s,Paint background) {
+	private static Identifier customMap(PassengerSettings s,MapFormat format) {
 		Identifier id=asset(s.map,null,"route_maps/custom");
-		if (id==null) return blank(background);
-		var key=new CustomMap(s.map,s.mapSizing,background);
+		if (id==null) return blank(format.paper);
+		var key=new CustomMap(s.map,s.mapSizing,format);
 		Entry entry=get(key,CACHE.containsKey(key) ? null : ()->{
 			BufferedImage[] result={null};
 			ResourceManagerHelper.readResource(id,in->{
-				try { result[0]=RouteDiagram.custom(ImageIO.read(in),key.sizing,key.paper); }
+				try { result[0]=RouteDiagram.custom(ImageIO.read(in),key.sizing,key.format.paper,key.format.width); }
 				catch (Exception ex) { EmtraMod.LOGGER.warn("Cannot read custom route PNG {}",id,ex); }
 			});
 			return result[0];
 		});
-		return entry==null || entry.texture==null ? blank(background) : touch(entry);
+		return entry==null || entry.texture==null ? blank(format.paper) : touch(entry);
 	}
 
 	private static String badge(SimplifiedRoute route,String number) {
@@ -354,12 +364,21 @@ public final class PassengerTextures {
 		return badge;
 	}
 
-	private static RouteDiagram.Line line(SimplifiedRoute route,String badge,boolean transfers,long platform) {
+	private record Service(int color,String name) {}
+
+	private static RouteDiagram.Line line(SimplifiedRoute route,String badge,Map<Service,SimplifiedRoute> transfers,long platform) {
 		List<RouteDiagram.Stop> stops=new ArrayList<>();
 		for (var p : route.getPlatforms()) {
-			List<Integer> changes=new ArrayList<>();
-			if (transfers) p.forEach((color,names)->{
-				if (color!=route.getColor() && !changes.contains(color)) changes.add(color);
+			List<RouteDiagram.Transfer> changes=new ArrayList<>();
+			if (transfers!=null) p.forEach((color,names)->{
+				names.forEach(name->{
+					if (changes.size()>=4) return;
+					var other=transfers.get(new Service(color,label(name)));
+					String code=other==null ? label(name).split(" ",2)[0] : badge(other,"");
+					if (code.isBlank() || (color==route.getColor() && (other==null || badge.equalsIgnoreCase(code) || other==route))) return;
+					var transfer=new RouteDiagram.Transfer(color,code);
+					if (!changes.contains(transfer)) changes.add(transfer);
+				});
 			});
 			stops.add(new RouteDiagram.Stop(p.getStationId(),p.getPlatformId(),label(p.getStationName()),changes));
 		}
@@ -371,25 +390,29 @@ public final class PassengerTextures {
 		var source=data.simplifiedRouteIdMap.get(id);
 		if (source==null) return 0;
 		String number=badge(source,"");
-		var first=line(source,number,false,0);
+		var first=line(source,number,null,0);
 		for (var route:data.simplifiedRoutes) {
 			if (route.getId()==id || route.getPlatforms().size()!=first.stops().size()) continue;
-			if (number.equalsIgnoreCase(badge(route,"")) && RouteDiagram.opposite(first,line(route,number,false,0))) return route.getId();
+			if (number.equalsIgnoreCase(badge(route,"")) && RouteDiagram.opposite(first,line(route,number,null,0))) return route.getId();
 		}
 		return 0;
 	}
 
-	private static Supplier<BufferedImage> diagram(List<SimplifiedRoute> routes,PassengerSettings s,long active,String number,long platform,Paint paper) {
+	private static Supplier<BufferedImage> diagram(List<SimplifiedRoute> routes,PassengerSettings s,long active,String number,long platform,Paint paper,int width) {
 		List<RouteDiagram.Line> lines=new ArrayList<>();
 		RouteDiagram.Line activeLine=null;
+		// Interchanges provide route names, not numbers. Resolve once per diagram, never per frame.
+		Map<Service,SimplifiedRoute> transfers=s.transfers ? new HashMap<>() : null;
+		if (transfers!=null) for (var candidate:MinecraftClientData.getInstance().simplifiedRoutes)
+			transfers.putIfAbsent(new Service(candidate.getColor(),label(candidate.getName())),candidate);
 		for (var route : routes) {
 			if (route.getPlatforms().isEmpty()) continue;
-			lines.add(line(route,badge(route,route.getId()==active ? number : ""),s.transfers,
+			lines.add(line(route,badge(route,route.getId()==active ? number : ""),transfers,
 					s.digital && s.progress && route.getId()==active ? platform : 0));
 			if (route.getId()==active) activeLine=lines.get(lines.size()-1);
 		}
 		RouteDiagram.Line preferred=activeLine;
-		return lines.isEmpty() ? null : ()->RouteDiagram.draw(lines,s,preferred,paper);
+		return lines.isEmpty() ? null : ()->RouteDiagram.draw(lines,s,preferred,paper,width);
 	}
 
 	public static Identifier asset(String name,Identifier fallback,String folder) {
@@ -411,13 +434,15 @@ public final class PassengerTextures {
 						break;
 					}
 				}
-				if (CLIPS.size()>=6) return null;
+				// Thumbnails have a smaller pixel budget and never consume the playback slots.
+				long sameType=CLIPS.keySet().stream().filter(k->k.thumbnail==key.thumbnail).count();
+				if (sameType>=(key.thumbnail ? 9 : 6)) return null;
 			}
 			Identifier id=new Identifier(name);
 			decode=new Decode(DECODER.submit(()->{
 				MediaClip[] result={null};
 				ResourceManagerHelper.readResource(id,in->{
-					try { result[0]=MediaClip.read(in,key.effects); }
+					try { result[0]=MediaClip.read(in,key.effects,key.thumbnail); }
 					catch (Exception ex) { EmtraMod.LOGGER.warn("Cannot read passenger media {}",name,ex); }
 				});
 				return result[0];
@@ -436,7 +461,7 @@ public final class PassengerTextures {
 	/** Gallery thumbnails and hover previews share an independent looping clock. */
 	public static Identifier media(String name,long elapsed,PassengerSettings s,long start) {
 		sweep();
-		MediaKey key=new MediaKey(name,s);
+		MediaKey key=new MediaKey(name,new PassengerDisplay.Effects(s.ips,s.brightness),true);
 		MediaClip clip=clip(key);
 		if (clip==null) return null;
 		Entry entry=gifTexture(key,new Session(0,start,true,""),clip,clip.index(elapsed));

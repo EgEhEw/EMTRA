@@ -11,7 +11,8 @@ import java.util.*;
 
 /** Geometry in display coordinates. Stations align columns. Only a shared platform joins the paths. */
 public final class RouteDiagram {
-	public record Stop(long stationId,long platformId,String name,List<Integer> changes) {
+	public record Transfer(int color,String number) {}
+	public record Stop(long stationId,long platformId,String name,List<Transfer> changes) {
 		private boolean samePlatform(Stop other) {
 			return known(platformId) && platformId==other.platformId;
 		}
@@ -190,22 +191,30 @@ public final class RouteDiagram {
 		return heights;
 	}
 
+	private static Paint fitPaper(Paint paint,int width) {
+		return paint instanceof TexturePaint tile ? new TexturePaint(tile.getImage(),new Rectangle(0,0,width,HEIGHT)) : paint;
+	}
+
 	/** Rasterize once at the same aspect ratio and resolution as generated maps. */
 	public static BufferedImage custom(BufferedImage png,PassengerSettings.Sizing sizing,Paint paper) {
+		return custom(png,sizing,paper,WIDTH);
+	}
+
+	public static BufferedImage custom(BufferedImage png,PassengerSettings.Sizing sizing,Paint paper,int width) {
 		if (png==null) return null;
-		var result=new BufferedImage(WIDTH,HEIGHT,BufferedImage.TYPE_INT_ARGB);
+		var result=new BufferedImage(width,HEIGHT,BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g=result.createGraphics();
-		g.setPaint(paper);
-		g.fillRect(0,0,WIDTH,HEIGHT);
-		int w=WIDTH,h=HEIGHT;
+		g.setPaint(fitPaper(paper,width));
+		g.fillRect(0,0,width,HEIGHT);
+		int w=width,h=HEIGHT;
 		if (sizing!=PassengerSettings.Sizing.STRETCH) {
-			double x=(double)WIDTH/png.getWidth(), y=(double)HEIGHT/png.getHeight();
+			double x=(double)width/png.getWidth(), y=(double)HEIGHT/png.getHeight();
 			double scale=sizing==PassengerSettings.Sizing.FIT ? Math.min(x,y) : Math.max(x,y);
 			w=Math.max(1,(int)Math.round(png.getWidth()*scale));
 			h=Math.max(1,(int)Math.round(png.getHeight()*scale));
 		}
 		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-		g.drawImage(png,(WIDTH-w)/2,(HEIGHT-h)/2,w,h,null);
+		g.drawImage(png,(width-w)/2,(HEIGHT-h)/2,w,h,null);
 		g.dispose();
 		return result;
 	}
@@ -219,15 +228,19 @@ public final class RouteDiagram {
 	}
 
 	public static BufferedImage draw(List<Line> lines,PassengerSettings s,Line active,Paint paper) {
+		return draw(lines,s,active,paper,WIDTH);
+	}
+
+	public static BufferedImage draw(List<Line> lines,PassengerSettings s,Line active,Paint paper,int width) {
 		lines=group(lines,active);
-		BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB);
+		BufferedImage image = new BufferedImage(width, HEIGHT, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = image.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 		g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS,RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-		Paint background=s.digital ? new Color(0xf2faff) : paper;
+		Paint background=s.digital ? new Color(0xf2faff) : fitPaper(paper,width);
 		g.setPaint(background);
-		g.fillRect(0, 0, WIDTH, HEIGHT);
+		g.fillRect(0, 0, width, HEIGHT);
 		Map<Anchor,Integer> columns = new HashMap<>();
 		List<Row> rows = align(lines, columns);
 		Map<Node,Integer> heights=platformHeights(rows);
@@ -236,12 +249,12 @@ public final class RouteDiagram {
 		Map<Edge,List<Integer>> segments=new LinkedHashMap<>();
 		int count = rows.size();
 		if (columns.isEmpty()) { g.dispose(); return image; }
-		int margin = s.badges ? 205 : 100;
+		int margin = Math.min(width/3,s.badges ? 205 : 100);
 		// Pack each independent branch into its own lane, sharing the horizontal axis.
 		int length = Collections.max(columns.values());
 		boolean alternate=count==1 && s.alternating;
-		int spacing = Math.min(2*margin-10-(s.badges ? 105 : 0), (alternate ? 2 : 1)*(2304 - margin*2) / Math.max(1, length));
-		double dx = (2304 - margin*2.0) / Math.max(1, length);
+		int spacing = Math.min(2*margin-10-(s.badges ? 105 : 0), (alternate ? 2 : 1)*(width - margin*2) / Math.max(1, length));
+		double dx = (width - margin*2.0) / Math.max(1, length);
 		for (int r=0; r<count; r++) {
 			Line line = lines.get(r);
 			List<Node> row = rows.get(r).nodes;
@@ -253,7 +266,7 @@ public final class RouteDiagram {
 				while (end+1<count && lines.get(end+1).key().equals(line.key())) end++;
 				g.setColor(new Color(color));
 				int center=(base+lane(end,count))/2;
-				int bx=s.reverse ? 2230 : 74;
+				int bx=s.reverse ? width-74 : 74;
 				int radius=switch (count) { case 1 -> 50; case 2 -> 43; case 3 -> 35; default -> 24; };
 				int halfWidth=s.roundBadge ? radius : Math.min(63,radius+20);
 				int halfHeight=s.roundBadge ? radius : Math.min(radius-2,32);
@@ -266,7 +279,7 @@ public final class RouteDiagram {
 				Node node = row.get(i);
 				int index = backwards ? row.size()-1-i : i;
 				int x = margin + (int)Math.round(columns.get(node.anchor)*dx);
-				if (s.reverse) x = 2304-x;
+				if (s.reverse) x = width-x;
 				Point p = new Point(x,heights.get(node),line.stops.get(index),index == line.current);
 				if (points.putIfAbsent(node,p)!=null) {
 					shared.add(node);
@@ -306,7 +319,7 @@ public final class RouteDiagram {
 			int split = name.lastIndexOf(' ',name.length()/2+3);
 			g.setFont(typeface.deriveFont((float)font));
 			int limit=spacing-(current ? 16 : 6);
-			boolean byBadge=s.badges && (s.reverse ? 2304-p.x : p.x)==margin;
+			boolean byBadge=s.badges && (s.reverse ? width-p.x : p.x)==margin;
 			// Reserve the edge of the badge even for a long terminal name or a highlighted stop.
 			int free=margin-(s.roundBadge ? 132 : 146);
 			if (byBadge) limit=Math.min(limit,free+limit/2);
@@ -328,11 +341,20 @@ public final class RouteDiagram {
 			}
 			text(g,top,x,y,limit,font,ink,current);
 			if (two) text(g,bottom,x,y+font,limit,font,ink,current);
-			if (s.transfers && count<=2) {
-				int n = Math.min(4,p.stop.changes.size());
-				for (int j=0; j<n; j++) {
-					g.setColor(new Color(p.stop.changes.get(j)));
-					g.fillOval(p.x-8+(2*j-n+1)*10,p.y+(above ? radius+9 : -radius-25),16,16);
+			if (s.transfers && !p.stop.changes.isEmpty()) {
+				int n=Math.min(4,p.stop.changes.size());
+				int pitch=Math.min(count==1 ? 38 : count==2 ? 32 : 20,Math.max(0,(int)dx-4)/n);
+				int d=pitch-3;
+				int cy=p.y+(above ? 1 : -1)*(radius+(count>2 ? 3 : 8)+d/2);
+				for (int j=0; j<n && d>=9; j++) {
+					Transfer change=p.stop.changes.get(j);
+					Color color=new Color(change.color);
+					int cx=p.x+(2*j-n+1)*pitch/2;
+					g.setColor(color);
+					g.fillOval(cx-d/2,cy-d/2,d,d);
+					boolean light=color.getRed()*299+color.getGreen()*587+color.getBlue()*114>150000;
+					int size=d*53/100;
+					text(g,change.number,cx,cy+size*35/100,d-4,size,light ? Color.BLACK : Color.WHITE,false);
 				}
 			}
 		}

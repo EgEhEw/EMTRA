@@ -40,18 +40,18 @@ Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk 
 
 ### Multimedia
 
-1. **Display** seçeneğini aç. **GIF playlist** içinde bir GIF'in üzerine gelerek büyüt, tıklayarak listeye ekle. Köşedeki sayı oynatma sırasıdır. Aynı öğeye tekrar tıklarsan listeden çıkar.
+1. **Display** seçeneğini aç. **GIF playlist** içinde önce kaynak paketini seç. GIF’in üzerine gelerek büyüt, tıklayarak listeye ekle. **Back to packs** ile başka bir pakete geçip aynı listeye ekleme yapabilirsin. Köşedeki sayı oynatma sırasıdır. Aynı öğeye tekrar tıklarsan listeden çıkar.
 2. **System** ile açılış görünümünü seç. **Preview → Restart** açılışı baştan oynatır. **Boot** açıkken NO SIGNAL, Searching TX ve Check TX evrelerinden sonra seçtiğin sistem görünür.
 3. **Linux** altında **Bootloader** düğmesiyle **systemd-boot** (varsayılan) veya **GRUB** seç. Geri sayımdan sonra Linux günlüğü ve **USER** hesabının **Plasma (X11)** giriş ekranı görünür. **SDDM wallpaper** giriş arka planını değiştirir.
 4. **Windows XP** hareketli yükleme çubuğunu, **Windows 10** dönen noktaları gösterir. Yalnız Windows 10’da isteğe bağlı **Activation watermark** bulunur. Açılış tamamlanınca “Activate Windows” ve “Go to Settings to activate Windows.” yazıları sabit çözünürlükte sağ altta görünür. Siyah geçişlerde de görünür kalır.
-5. **Screens** ile vagon seçiciyi aç. **All screens** ortak içeriği düzenler. Vagonu oklarla değiştir, **Left** veya **Right** ekranına tıkla. **GIF playlist** ile oynatma listesini, **Script** ile animasyon betiğini ayarla. Tekil ekranı ortak ayara döndürmek için **Use shared content** seç. **Preview** seçtiğin ekranı büyütür. ABB modelinde ekranı araç içindeki çerçevesiyle karşıdan görürsün.
+5. **Screens** ile vagon seçiciyi aç. **All screens** ortak içeriği düzenler. Vagonu oklarla değiştir, **Left** veya **Right** ekranına tıkla. **GIF playlist** ile oynatma listesini, **Script** ile animasyon betiğini ayarla. Tekil ekranı ortak ayara döndürmek için **Use shared content** seç. **Preview** seçtiğin ekranı büyütür. Uyumlu Blockbench ve OBJ modellerinde ekranı araç içindeki çerçevesiyle karşıdan görürsün.
 6. Oynatma listesi ve betik boşsa giriş ekranı açık kalır. İçerik varsa **Boot** kapalıyken bile giriş ekranı üç saniye görünür. Her GIF başlamadan önce ekran 200 ms kararır. Her biri son karesine kadar oynar. Tek GIF kesintisiz döner. Eski kayıtlardaki PNG öğeleri atlanır.
 
 [Betik kılavuzunda](passenger-scripts.tr.md) dosya yolları, durak verileri, animasyon komutları ve yerel sandbox izinleri açıklanmıştır.
 
 ### Posters
 
-- Aynı ölçüdeki tüm panolara tek görsel atamak için boyut grubunu seç. **Individual** tek bir vagon ve panoyu seçmeni sağlar.
+- Aynı ölçüdeki tüm panolara tek görsel atamak için boyut grubunu seç. **Individual** tek bir vagon ve panoyu seçmeni sağlar. 3×3 galeride görselin üzerine gelince sağda araç içindeki görünümü açılır. Grup seçtiğinde oklarla panoları gezebilirsin. Seçim grubun tamamına uygulanır.
 - **Fit** tüm görseli oranını koruyarak sığdırır. Boşluklarda panelin özgün dokusu görünür. **Stretch** görseli esnetir. **Crop** ortadan kırpar. **Resize all** tüm diziyi, **Resize** açık grubu veya tek panoyu etkiler.
 - **Image pool** içinde dağıtılacak PNG'leri seç. **Back → Randomize all → Save** ile dağıtımı kaydet. Aynı havuzdaki her görsel bir kez kullanılana kadar tekrar yapılmaz. **Clear** boş panelin görünümünü geri getirir.
 
@@ -147,6 +147,7 @@ Araç paketi zaten yüzey tanımı içeriyorsa bu adımı atla. Yeni bir araç i
 ```
 
 - `kind` için güzergâhta `LINEDEST`, multimedya ekranında `PINFO`, afişte `SFRAME` kullan. Römork afişlerinde grup `SFRAME_TRAILER` olabilir. Tür yine `SFRAME` kalır.
+- Önizleme için yüzey dosyasındaki `model` alanına `.obj` veya `.bbmodel` kaynağını yaz. Blockbench’te `frameUuid` çerçeveyi belirtir. OBJ’de `model` eksikse EMTRA, `assets/mtr/mtr_custom_resources.json` içinde aynı araç kimliği ve atlasla eşleşen ilk OBJ gövdesini bulur. Önizleme tek atlas kullanır. Model çözülemezse içerik tek başına görünür.
 - MTR modelinde içerik grubunu çerçeveden ayır. İlk Blockbench modelinde her içerik parçası `NORMAL` tipinde olmalı. Tek grup, tek konum kimliği ve sıfır konum kayması kullan. Doku, grup ve konum kimliklerini birebir eşleştir.
 - Her yüzeye benzersiz bir `id` ver. Köşeleri yolcunun baktığı yönden sol üst, sağ üst, sağ alt, sol alt sırasıyla Blockbench birimlerinde yaz. Afiş ve rota tabelalarında `atlasXYWH` alanı boş panelin atlas üzerindeki x, y, genişlik ve yüksekliğini piksel olarak verir.
 
@@ -158,7 +159,7 @@ Araç paketi zaten yüzey tanımı içeriyorsa bu adımı atla. Yeni bir araç i
 | Afiş listesi boş | Araç kimliğini, yüzey tanımını, doku yolunu ve `SFRAME` konumunu kontrol et. |
 | GIF listesi boş | Kaynak paketini etkinleştir. Gerçek GIF dosyasının `multimedia/media/` altında olduğunu kontrol et ve **F3+T** kullan. |
 | GIF açılmıyor | Tuval ve her kare en fazla 4.194.304 piksel olabilir. 640 × 360 önerilir. Uzun GIF'lerde çözünürlük belleğe göre düşürülür. |
-| Ekran depoda siyah | Multimedya ve dijital rota ekranı seferle açılır. Depoda harita için **Paper** seç. |
+| Ekran depoda siyah | Manuel sürüşe izin verilen araçta sürücü olarak kumandayı devral. ATO seçili olsa da ekranlar açılır. Sürücüsüz araçta ekranlar seferle açılır. Depoda sürekli harita için **Paper** seç. |
 | Uzakta ekran görünmüyor | Multimedya ve dijital rota için sınır kamera ile vagon merkezi arasında 64 bloktur. Merkez kameranın 18 bloktan fazla gerisindeyken de ekran atlanır. Kâğıt harita ve afişler aracın çizim mesafesini kullanır. |
 | Başka oyuncu görselleri göremiyor | İstemcilerin aynı kaynak kimliklerine sahip dosyaları yüklediğini doğrula. **Save** ile depoya uygulandığını kontrol et. |
 

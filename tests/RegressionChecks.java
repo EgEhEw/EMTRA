@@ -1255,35 +1255,41 @@ public final class RegressionChecks {
             new ClassReader(stream).accept(owner, 0);
         }
         MethodNode method = owner.methods.stream().filter(m -> m.name.equals("canOpenDoors")).findFirst().orElseThrow();
-        AbstractInsnNode[] original = method.instructions.toArray();
         check(!MetropolisDoorPatch.apply(owner), "FangSu alone does not enable the Metropolis hook");
         check(DoorLoopPatch.apply(owner), "Recognize FangSu's replacement door scan");
+        int patchedSize = method.instructions.size();
         new Analyzer<>(new BasicVerifier()).analyze(owner.name, method);
-        check(method.instructions.size() == original.length, "FangSu keeps the same control flow");
-        List<String> changes = new ArrayList<>();
-        int entityReads = 0, locks = 0, updates = 0, metropolis = 0;
-        for (int i = 0; i < original.length; i++) {
-            AbstractInsnNode current = method.instructions.get(i);
-            if (current != original[i]) {
-                MethodInsnNode replacement = (MethodInsnNode) current;
-                changes.add(((MethodInsnNode) original[i]).name + "->" + replacement.name);
-                check(replacement.getOpcode() == Opcodes.INVOKESTATIC && replacement.owner.endsWith("/DoorCheckCache"),
-                        "Route only world reads to the cache");
-            }
+        int begin = -1, stateReads = 0, firstEntityReads = 0, extraEntityReads = 0, locks = 0, recLocks = 0, recMtr = 0, recAnim = 0, aborts = 0, finishes = 0, updates = 0, metropolis = 0;
+        for (AbstractInsnNode current : method.instructions) {
             if (current instanceof MethodInsnNode call) {
-                switch (call.name) {
-                    case "getBlockEntity" -> entityReads++;
-                    case "isLocked" -> locks++;
-                    case "setDoorValue" -> updates++;
-                    case "invoke" -> metropolis++;
+                if (call.owner.endsWith("/DoorCheckCache")) {
+                    switch (call.name) {
+                        case "beginFangsu" -> begin = method.instructions.indexOf(current);
+                        case "fangsuState" -> stateReads++;
+                        case "fangsuEntity" -> firstEntityReads++;
+                        case "rememberFangsuLock" -> recLocks++;
+                        case "rememberFangsuMtrDoor" -> recMtr++;
+                        case "rememberFangsuAnim" -> recAnim++;
+                        case "abortFangsu" -> aborts++;
+                        case "finishFangsu" -> finishes++;
+                    }
+                } else {
+                    switch (call.name) {
+                        case "getBlockEntity" -> extraEntityReads++;
+                        case "isLocked" -> locks++;
+                        case "setDoorValue" -> updates++;
+                        case "invoke" -> metropolis++;
+                    }
                 }
             }
         }
-        check(changes.equals(List.of("getBlockState->fangsuState", "getBlockEntity->fangsuEntity")),
-                "Cache only the initial pair of reads");
-        check(entityReads == 2 && locks == 1 && updates == 2 && metropolis == 1,
+        check(begin >= 0 && stateReads == 1 && firstEntityReads == 1 && recLocks == 1 && recMtr == 1 && recAnim == 1
+                && aborts == 1 && finishes == 1,
+                "FangSu full doorway box cache and read hooks installed cleanly");
+        check(extraEntityReads == 2 && locks == 1 && updates == 2 && metropolis == 1,
                 "FangSu locks, live block entity reads, both animations and Metropolis reflection remain");
-        check(DoorLoopPatch.apply(owner), "Reapplying the FangSu patch is safe");
+        check(DoorLoopPatch.apply(owner) && method.instructions.size() == patchedSize,
+                "Reapplying the FangSu patch is safe");
     }
 
     private static void testDoorScan() {

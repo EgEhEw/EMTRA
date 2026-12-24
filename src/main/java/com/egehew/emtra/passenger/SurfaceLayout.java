@@ -51,6 +51,17 @@ public final class SurfaceLayout {
 	public record Plane(float[] xyz,float tilt) {}
 
 	public record Face(String id,String kind,int width,int height,float[] xyz,UV original) {
+		private double edge(int a,int b) {
+			return Math.hypot(Math.hypot(xyz[a]-xyz[b],xyz[a+1]-xyz[b+1]),xyz[a+2]-xyz[b+2]);
+		}
+
+		// Atlas dimensions may describe a different aspect ratio than the inclined mesh.
+		public int routeWidth() {
+			double horizontal=edge(0,3)+edge(6,9),vertical=edge(3,6)+edge(9,0);
+			double ratio=vertical>0 && horizontal>0 ? horizontal/vertical : width/(double)Math.max(1,height);
+			return (int)Math.max(256,Math.min(4096,Math.round(256*ratio)));
+		}
+
 		public float[] vertices(UV bounds) {
 			if (UV.FULL.equals(bounds)) return xyz;
 			float[] result=new float[12];
@@ -125,6 +136,9 @@ public final class SurfaceLayout {
 		public String position() {
 			String name=face.replaceFirst("(?i)^pinfo_","");
 			if (name.matches("[LlRr]_[0-9]+")) return (name.toUpperCase(Locale.ROOT).startsWith("L") ? "Left " : "Right ")+name.substring(2);
+			// Keep the unique number visible even on narrow buttons.
+			if (name.matches("(?i).*_pinfo_[0-9]+")) return "LCD "+name.substring(name.lastIndexOf('_')+1);
+			if (name.matches("(?i).*_media_[0-9]+_[0-9]+")) return "Media "+name.substring(name.lastIndexOf('_')+1);
 			return name.replace('_',' ');
 		}
 		public String screenName() { return "Car "+(car+1)+" / "+position(); }

@@ -75,12 +75,17 @@ public class AbbSurfaceChecks {
                      var png=zip.getInputStream(zip.getEntry("assets/mtr/abb_sgp.png"));
                      var js=Files.newInputStream(Path.of("examples/passenger-pack/assets/emtra/multimedia/scripts/next_station.js"))) {
                     var views=CabinPreview.render(root,model,ImageIO.read(png));
-                    if (views.size()!=4) throw new AssertionError("Expected four ABB camera positions");
+                    if (views.size()!=12 || views.keySet().stream().filter(k->k.startsWith("sframe_")).count()!=8)
+                        throw new AssertionError("Expected four LCDs and eight poster frames");
                     var script=new MultimediaScript("emtra:multimedia/scripts/next_station.js",js);
                     var trip=new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı","Fetihkapı","Vatan","#ed9600",false,false);
                     var media=script.render(trip,1000,false).image();
                     for (var view:views.entrySet()) {
                         var image=view.getValue();
+                        if (view.getKey().startsWith("sframe_")) {
+                            ImageIO.write(image,"png",output.resolve("cabin-"+view.getKey()+".png").toFile());
+                            continue;
+                        }
                         var g=image.createGraphics();
                         int w=(int)(image.getWidth()*CabinPreview.SCREEN_SCALE),h=w*9/16;
                         g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);

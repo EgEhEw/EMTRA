@@ -16,7 +16,7 @@ public class PassengerChecks {
     static void check(boolean value) { if (!value) throw new AssertionError(); }
 
     static RouteDiagram.Stop stop(int id, String name) {
-        return new RouteDiagram.Stop(id, 1000L+id, name, id==2 ? List.of(0x238bb4,0xdd4500) : List.of());
+        return new RouteDiagram.Stop(id, 1000L+id, name, id==2 ? List.of(new RouteDiagram.Transfer(0x238bb4,"M3"),new RouteDiagram.Transfer(0xdd4500,"T4")) : List.of());
     }
 
     static void checkRoutePaper(RouteDiagram.Line route) throws Exception {
@@ -299,6 +299,32 @@ public class PassengerChecks {
         depot.save(digital);
         train.update(depot,false,12L,"T5");
         check(train.automaticRoute(false,13,14,15,id->true)==0);
+        var cab = new JsonObject();
+        var occupants = new org.mtr.libraries.com.google.gson.JsonArray();
+        var rider = new JsonObject();
+        rider.addProperty("clientId","00000000-0000-0000-0000-000000000001");
+        rider.addProperty("isDriver",true);
+        occupants.add(rider);
+        cab.add("ridingEntities",occupants);
+        cab.addProperty("isManualAllowed",true);
+        cab.addProperty("isCurrentlyManual",false); // ATO selected at the siding
+        var driver = new org.mtr.core.data.VehicleExtraData(new JsonReader(cab));
+        check(train.shouldPower(false,driver));
+        train.update(depot,train.shouldPower(false,driver),12L,"T5");
+        check(train.powered(false) && train.automaticRoute(false,13,14,15,id->true)==12);
+        long cabStart=train.departure();
+        client.copyFrom(train);
+        check(client.powered(false) && client.departure()==cabStart);
+        rider.addProperty("isDriver",false);
+        var passenger = new org.mtr.core.data.VehicleExtraData(new JsonReader(cab));
+        check(!train.shouldPower(false,passenger));
+        train.update(depot,train.shouldPower(true,passenger),12L,"T5");
+        check(train.departure()==cabStart && train.powered(true));
+        train.update(depot,false,12L,"T5");
+        check(!train.powered(false) && train.departure()==0);
+        cab.addProperty("isManualAllowed",false);
+        rider.addProperty("isDriver",true);
+        check(!train.shouldPower(false,new org.mtr.core.data.VehicleExtraData(new JsonReader(cab))));
         check(train.automaticRoute(true,13,14,15,id->true)==13);
         check(PassengerSettings.decode("{\"seconds\":0}").seconds==20);
         check(PassengerSettings.decode("{\"media\":[null]}").media.isEmpty());
@@ -387,7 +413,7 @@ public class PassengerChecks {
         java.util.Collections.reverse(reversed);
         var returning=new RouteDiagram.Line(" t4 ",t4.rgb(),reversed,1);
         var map=new PassengerSettings();
-        map.roundBadge=true;
+        check(map.roundBadge);
         var paper=RouteDiagram.draw(List.of(t4,returning),map);
         check(java.util.Arrays.equals(paper.getRGB(0,0,2304,256,null,0,2304),
                 RouteDiagram.draw(List.of(t4),map).getRGB(0,0,2304,256,null,0,2304)));
@@ -455,7 +481,16 @@ public class PassengerChecks {
                 stop(8,"MASKO"),shared,stop(9,"Ziya Gökalp Mahallesi"),stop(10,"Olimpiyat")),-1);
         var c=new RouteDiagram.Line("M1B",0xd62021,List.of(a.stops().get(0),a.stops().get(1),shared,
                 stop(11,"Bağcılar"),stop(12,"Kirazlı")),-1);
+        var panel=new SurfaceLayout.Face("inclined","LINEDEST",1152,128,
+                new float[]{0,0,0,0,0,27.488f,2.544f,-4,27.488f,2.544f,-4,0},SurfaceLayout.UV.FULL);
+        check(Math.abs(panel.routeWidth()-1484)<=1);
+        var fitted=RouteDiagram.draw(List.of(a,b),new PassengerSettings(),null,RouteDiagram.DEFAULT_PAPER,panel.routeWidth());
+        check(fitted.getWidth()==panel.routeWidth() && fitted.getHeight()==256);
+        check((fitted.getRGB(74,34)&0xffffff)==a.rgb() && (fitted.getRGB(33,75)&0xffffff)==a.rgb());
+        check(java.util.Arrays.stream(fitted.getRGB(350,95,120,33,null,0,120)).anyMatch(pixel->pixel==0xffffffff));
+        if (args.length>0) ImageIO.write(fitted,"png",new File(args[0],"inclined.png"));
         var twin=new RouteDiagram.Line("M3",a.rgb(),c.stops(),-1);
+        s.roundBadge=false;
         var split=RouteDiagram.draw(List.of(a,twin),s);
         check(split.getRGB(59,75)==background && split.getRGB(59,181)==background && split.getRGB(25,128)!=background);
         check(split.getRGB(2099,75)==background && split.getRGB(2099,181)==background);

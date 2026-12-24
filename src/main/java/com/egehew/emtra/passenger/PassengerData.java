@@ -1,5 +1,7 @@
 package com.egehew.emtra.passenger;
 
+import org.mtr.core.data.VehicleExtraData;
+import org.mtr.core.data.VehicleRidingEntity;
 import org.mtr.core.serializer.ReaderBase;
 import org.mtr.core.serializer.WriterBase;
 
@@ -16,11 +18,29 @@ public final class PassengerData {
 
 	/** MTR briefly clears the current route at dispatch and at turnbacks. */
 	public long automaticRoute(boolean running,long current,long next,long previous,java.util.function.LongPredicate known) {
-		if (!running) return settings.digital ? 0 : depotRoute;
+		if (!running) return settings.digital && !powered(false) ? 0 : depotRoute;
 		if (current!=0 && known.test(current)) return current;
 		if (next!=0 && known.test(next)) return next;
 		if (previous!=0 && known.test(previous)) return previous;
 		return depotRoute;
+	}
+
+	// The driver can be seated with ATO selected before MTR marks the train on route.
+	// Only scan parked, driveable vehicles, on the simulation side.
+	private boolean driverPresent;
+	private final java.util.function.Consumer<VehicleRidingEntity> checkDriver =
+			rider -> driverPresent |= rider.isDriver();
+
+	public boolean shouldPower(boolean onRoute, VehicleExtraData extra) {
+		if (onRoute) return true;
+		if (!extra.getIsManualAllowed()) return false;
+		driverPresent = false;
+		extra.iterateRidingEntities(checkDriver);
+		return driverPresent;
+	}
+
+	public boolean powered(boolean onRoute) {
+		return onRoute || departure > 0;
 	}
 
 	private boolean dirty;
@@ -33,8 +53,8 @@ public final class PassengerData {
 		encoded = settings.encode();
 	}
 
-	public void update(PassengerData depot, boolean running, long routeId, String routeNumber) {
-		long start = running ? (departure == 0 ? System.currentTimeMillis() : departure) : 0;
+	public void update(PassengerData depot, boolean powered, long routeId, String routeNumber) {
+		long start = powered ? (departure == 0 ? System.currentTimeMillis() : departure) : 0;
 		if (settings != depot.settings || start != departure || depotRoute != routeId || !depotNumber.equals(routeNumber)) {
 			depotRoute=routeId;
 			depotNumber=routeNumber;

@@ -36,6 +36,10 @@ public final class MediaClip {
 	}
 
 	static MediaClip read(InputStream input,PassengerDisplay.Effects style) throws IOException {
+		return read(input,style,false);
+	}
+
+	static MediaClip read(InputStream input,PassengerDisplay.Effects style,boolean thumbnail) throws IOException {
 		try (var stream=new MemoryCacheImageInputStream(input)) {
 			var readers=ImageIO.getImageReaders(stream);
 			if (!readers.hasNext()) throw new IOException("Unsupported media");
@@ -50,7 +54,9 @@ public final class MediaClip {
 				int count=reader.getNumImages(true);
 				if (count<=0) throw new IOException("Empty GIF");
 				int width=PassengerDisplay.animationWidth(w);
-				while (width>0 && (long)count*width*(width*9/16)>MAX_PIXELS) width-=16;
+				if (thumbnail) width=Math.min(width,192);
+				int budget=thumbnail ? MAX_PIXELS/6 : MAX_PIXELS;
+				while (width>0 && (long)count*width*(width*9/16)>budget) width-=16;
 				if (width==0) throw new IOException("GIF exceeds decoded pixel budget");
 				BufferedImage canvas=new BufferedImage(w,h,BufferedImage.TYPE_INT_ARGB);
 				for (int i=0;i<count;i++) {

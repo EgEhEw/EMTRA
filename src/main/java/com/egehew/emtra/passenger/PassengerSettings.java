@@ -46,7 +46,7 @@ public final class PassengerSettings {
 	public boolean digitalMap() { return mode!=Mode.IMAGE && digital; }
 	public List<Long> routes = new ArrayList<>();
 	public boolean enabled = true, progress, reverse, badges = true, transfers = true, labelsAbove = true;
-	public boolean digital, roundBadge, alternating=true;
+	public boolean digital, roundBadge=true, alternating=true;
 	public int font = 100;
 	public boolean screen = true, boot = true;
 	public int seconds = 20, brightness = 100, ips = 2;
@@ -95,6 +95,54 @@ public final class PassengerSettings {
 	public void setScript(String key,String id) {
 		if (key.isEmpty()) script=id;
 		else edit(key).script=id;
+	}
+
+	public void toggleMedia(Collection<String> keys,String item) {
+		if (keys.isEmpty() || keys.contains("")) {
+			if (!media.remove(item)) media.add(item);
+			return;
+		}
+		boolean allHave=true;
+		for (String key:keys) {
+			if (!playlist(key).contains(item)) { allHave=false; break; }
+		}
+		for (String key:keys) {
+			var list=editPlaylist(key);
+			if (allHave) list.remove(item);
+			else if (!list.contains(item)) list.add(item);
+		}
+	}
+
+	public void clearPlaylists(Collection<String> keys) {
+		if (keys.isEmpty() || keys.contains("")) {
+			media.clear();
+			return;
+		}
+		for (String key:keys) editPlaylist(key).clear();
+	}
+
+	public void setScript(Collection<String> keys,String id) {
+		if (keys.isEmpty() || keys.contains("")) {
+			script=id;
+			return;
+		}
+		for (String key:keys) setScript(key,id);
+	}
+
+	public void resetScreens(Collection<String> keys) {
+		for (String key:keys) if (!key.isEmpty()) screens.remove(key);
+	}
+
+	// Used only while building render batches. Keep the saved per-screen selections independent.
+	private record Program(String script,List<String> media) {}
+
+	public Map<String,String> playbackTargets() {
+		Map<Program,String> first=new HashMap<>();
+		Map<String,String> targets=new HashMap<>();
+		first.put(new Program(script,media),"");
+		screens.forEach((key,value)->targets.put(key,
+				first.computeIfAbsent(new Program(value.script,value.media),unused->key)));
+		return targets;
 	}
 
 	// All displays share the power, boot and panel controls.

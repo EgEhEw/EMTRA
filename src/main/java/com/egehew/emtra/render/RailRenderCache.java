@@ -16,6 +16,7 @@ import org.mtr.mapping.mapper.MinecraftClientHelper;
 import org.mtr.mapping.mapper.OptimizedModel;
 import org.mtr.mapping.mapper.OptimizedRenderer;
 import org.mtr.mapping.render.batch.BatchManager;
+import org.mtr.mapping.render.batch.MaterialProperties;
 import org.mtr.mapping.render.object.VertexArray;
 import org.mtr.mapping.render.shader.ModShaderHandler;
 import org.mtr.mapping.render.vertex.VertexAttributeState;
@@ -58,7 +59,11 @@ public final class RailRenderCache {
 	private static final class Instance {
 		final OptimizedRenderer renderer;
 		final OptimizedModel model;
+		final BatchManager batchManager;
+		final VertexArray[] parts;
+		int[] partSlots;
 		final Matrix4f matrix;
+		final boolean affine;
 		final double offsetX, offsetY, offsetZ;
 		final double worldX, worldY, worldZ;
 		final int color;
@@ -69,18 +74,25 @@ public final class RailRenderCache {
 		boolean lightValid;
 		/** Section of lightPos (see LightEvents). */
 		final long sectionKey;
-		/** Reused per-pass VertexAttributeState to avoid allocating Matrix4f + VertexAttributeState per rail segment per frame. */
+		/** Reused per-pass VertexAttributeState and RenderCalls to avoid per-segment allocations each frame. */
 		VertexAttributeState mainState;
+		Object[] mainCalls;
 		int mainStateColor;
 		int mainStateLight;
 		VertexAttributeState shadowState;
+		Object[] shadowCalls;
 		int shadowStateColor;
 		int shadowStateLight;
 
 		Instance(OptimizedRenderer renderer, OptimizedModel model, Matrix4f matrix, double offsetX, double offsetY, double offsetZ, int color, int light, ClientWorld world, BlockPos lightPos) {
 			this.renderer = renderer;
 			this.model = model;
+			this.batchManager = ((OptimizedRendererAccessor) (Object) renderer).emtra$batchManager();
+			final List<VertexArray> uploaded = ((OptimizedModelAccessor) (Object) model).emtra$uploadedParts();
+			this.parts = uploaded.toArray(new VertexArray[0]);
 			this.matrix = matrix;
+			this.affine = (matrix.properties() & Matrix4f.PROPERTY_AFFINE) != 0
+					|| (matrix.m03() == 0f && matrix.m13() == 0f && matrix.m23() == 0f && matrix.m33() == 1f);
 			this.offsetX = offsetX;
 			this.offsetY = offsetY;
 			this.offsetZ = offsetZ;
@@ -99,6 +111,7 @@ public final class RailRenderCache {
 			if (shadow) {
 				if (shadowState == null || shadowStateColor != color || shadowStateLight != light) {
 					shadowState = new VertexAttributeState(color, light, new org.mtr.mapping.holder.Matrix4f(new Matrix4f()));
+					shadowCalls = buildCalls(parts, shadowState);
 					shadowStateColor = color;
 					shadowStateLight = light;
 				}
@@ -106,10 +119,22 @@ public final class RailRenderCache {
 			}
 			if (mainState == null || mainStateColor != color || mainStateLight != light) {
 				mainState = new VertexAttributeState(color, light, new org.mtr.mapping.holder.Matrix4f(new Matrix4f()));
+				mainCalls = buildCalls(parts, mainState);
 				mainStateColor = color;
 				mainStateLight = light;
 			}
 			return mainState;
+		}
+
+		private static Object[] buildCalls(VertexArray[] parts, VertexAttributeState state) {
+			if (parts.length == 0) return null;
+			final Object[] calls = new Object[parts.length];
+			for (int i = 0; i < parts.length; i++) {
+				final Object call = BatchManagerExt.RenderCalls.create(parts[i], state);
+				if (call == null) return null;
+				calls[i] = call;
+			}
+			return calls;
 		}
 
 		/** Same light MTR computes for the segment every frame: packed block and sky light at the segment start. */
@@ -151,6 +176,10 @@ public final class RailRenderCache {
 	private static final class Batch implements BiConsumer<GraphicsHolder, Vector3d> {
 		final QueuedRenderLayer layer;
 		final List<Instance> instances = new ArrayList<>();
+		Instance[] instanceArray = new Instance[0];
+		BatchManager[] slotManagers = new BatchManager[0];
+		MaterialProperties[] slotMaterials = new MaterialProperties[0];
+		boolean slotFastPath;
 		/** Bounds of the instances' world positions, for whole-batch visibility. */
 		double minX, minY, minZ, maxX, maxY, maxZ;
 		/** Light sections of its instances, for {@link #SECTION_BATCHES}. */
@@ -189,6 +218,39 @@ public final class RailRenderCache {
 				}
 			}
 			sections = keys.toLongArray();
+			instanceArray = instances.toArray(new Instance[0]);
+			final List<BatchManager> managers = new ArrayList<>(4);
+			final List<MaterialProperties> materials = new ArrayList<>(4);
+			boolean allExt = true;
+			for (int i = 0; i < instanceArray.length; i++) {
+				final Instance instance = instanceArray[i];
+				final BatchManager bm = instance.batchManager;
+				if (!((Object) bm instanceof BatchManagerExt)) {
+					allExt = false;
+				}
+				final VertexArray[] parts = instance.parts;
+				final int[] slots = new int[parts.length];
+				for (int j = 0; j < parts.length; j++) {
+					final MaterialProperties mp = parts[j].materialProperties;
+					int found = -1;
+					for (int k = 0, kn = managers.size(); k < kn; k++) {
+						if (managers.get(k) == bm && materials.get(k) == mp) {
+							found = k;
+							break;
+						}
+					}
+					if (found < 0) {
+						found = managers.size();
+						managers.add(bm);
+						materials.add(mp);
+					}
+					slots[j] = found;
+				}
+				instance.partSlots = slots;
+			}
+			slotManagers = managers.toArray(new BatchManager[0]);
+			slotMaterials = materials.toArray(new MaterialProperties[0]);
+			slotFastPath = allExt && slotManagers.length > 0;
 			nextLightRefresh = System.nanoTime() + LIGHT_REFRESH_NANOS + (System.identityHashCode(this) & 0x3FF) * 1_000_000L;
 		}
 
@@ -540,6 +602,8 @@ public final class RailRenderCache {
 
 	private static final int HIDDEN = 0, PARTIAL = 1, ALL = 2;
 	private static long lightFrame = -1;
+	@SuppressWarnings("rawtypes")
+	private static List[] slotLists = new List[16];
 
 	private static void replay(Batch batch, GraphicsHolder graphicsHolder, Vector3d offset) {
 		final Matrix4f pose = pose(graphicsHolder);
@@ -569,11 +633,22 @@ public final class RailRenderCache {
 		// Adjacent segments usually share a capture origin, including on long curved rails.
 		double lastX = Double.NaN, lastY = Double.NaN, lastZ = Double.NaN;
 		final double ox = offset.getXMapped(), oy = offset.getYMapped(), oz = offset.getZMapped();
-		final List<Instance> instances = batch.instances;
+		final Instance[] instances = batch.instanceArray;
 		final boolean shadow = isShadowPass();
+		final boolean poseAffine = (pose.properties() & Matrix4f.PROPERTY_AFFINE) != 0
+				|| (pose.m03() == 0f && pose.m13() == 0f && pose.m23() == 0f && pose.m33() == 1f);
+		final boolean fastBatch = batch.slotFastPath;
+		final BatchManager[] slotManagers = batch.slotManagers;
+		final MaterialProperties[] slotMaterials = batch.slotMaterials;
+		final int slotCount = slotManagers.length;
+		if (fastBatch && slotLists.length < slotCount) {
+			slotLists = new List[Math.max(slotCount, slotLists.length * 2)];
+		}
+		@SuppressWarnings("rawtypes")
+		final List[] lists = slotLists;
 		try {
-			for (int i = 0, n = instances.size(); i < n; i++) {
-				final Instance instance = instances.get(i);
+			for (int i = 0, n = instances.length; i < n; i++) {
+				final Instance instance = instances[i];
 				if (visibility == PARTIAL && !visible(instance)) {
 					instance.lightValid = false; // re-read when it comes back into view
 					continue;
@@ -588,14 +663,36 @@ public final class RailRenderCache {
 					lastZ = instance.offsetZ;
 					pose.translate((float) (lastX - ox), (float) (lastY - oy), (float) (lastZ - oz), TRANSLATED);
 				}
-				TRANSLATED.mul(instance.matrix, state.matrix4f.data);
-				final BatchManager batchManager = ((OptimizedRendererAccessor) (Object) instance.renderer).emtra$batchManager();
-				final List<VertexArray> parts = ((OptimizedModelAccessor) (Object) instance.model).emtra$uploadedParts();
-				for (int j = 0, pn = parts.size(); j < pn; j++) {
-					batchManager.queue(parts.get(j), state);
+				if (poseAffine && instance.affine) {
+					TRANSLATED.mulAffine(instance.matrix, state.matrix4f.data);
+				} else {
+					TRANSLATED.mul(instance.matrix, state.matrix4f.data);
+				}
+				final Object[] calls = shadow ? instance.shadowCalls : instance.mainCalls;
+				if (fastBatch && calls != null) {
+					final int[] partSlots = instance.partSlots;
+					for (int j = 0, pn = partSlots.length; j < pn; j++) {
+						final int s = partSlots[j];
+						@SuppressWarnings("unchecked")
+						List<Object> target = lists[s];
+						if (target == null) {
+							target = ((BatchManagerExt) (Object) slotManagers[s]).emtra$batchList(slotMaterials[s]);
+							lists[s] = target;
+						}
+						target.add(calls[j]);
+					}
+				} else {
+					final BatchManager bm = instance.batchManager;
+					final VertexArray[] parts = instance.parts;
+					for (int j = 0, pn = parts.length; j < pn; j++) {
+						bm.queue(parts[j], state);
+					}
 				}
 			}
 		} finally {
+			if (fastBatch) {
+				Arrays.fill(lists, 0, slotCount, null);
+			}
 			// Only now: isDirty reads the list while the instances are checked.
 			batch.dirtyCount = 0;
 		}
