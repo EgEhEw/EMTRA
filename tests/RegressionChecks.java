@@ -1452,7 +1452,7 @@ public final class RegressionChecks {
         perSound.put("mtr:abb_sgp_dooropn", 0);
         perSound.put("mtr:abb_sgp_loop", 35);
         SidingMufflerConfig custom = new SidingMufflerConfig(
-                true, true, 40, 20, 75, 800, 250, 90, 80, 10, perSound
+                true, true, 63, 40, 20, 75, 800, 250, 90, 80, 10, perSound
         );
         String encoded = custom.encode();
         check(!encoded.isEmpty() && encoded.contains("mtr:abb_sgp_motor0@20"),
@@ -1460,6 +1460,13 @@ public final class RegressionChecks {
         SidingMufflerConfig decoded = SidingMufflerConfig.decode(encoded);
         check(custom.equals(decoded), "Custom per-sound siding muffler config round-trips cleanly");
 
+        check(decoded.active(false) && decoded.strengthPercent(0) == 63 && decoded.strengthPercent(100) == 63,
+                "Advanced muffling ignores global switch and strength");
+        check(!SidingMufflerConfig.DEFAULT.active(false) && SidingMufflerConfig.DEFAULT.active(true)
+                && SidingMufflerConfig.DEFAULT.strengthPercent(42) == 42, "New sidings follow global controls");
+        check(SidingMufflerConfig.decode("v2;en=1;vol=40").strength == 100, "Existing profiles default to full strength");
+        check(SidingMufflerConfig.decode("v2;en=1;strength=-9").strength == 0
+                && SidingMufflerConfig.decode("v2;en=1;strength=199").strength == 100, "Strength clamps to percent");
         // Exact per-sound matching + fallback resolution
         check(Math.abs(decoded.scaleForOwnSound("mtr:abb_sgp_motor0", SidingMufflerConfig.CATEGORY_MOTOR) - 0.20F) < 1e-5F,
                 "Exact sound ID override matches motor0 at 20%");

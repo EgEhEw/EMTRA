@@ -4,6 +4,7 @@ import com.egehew.emtra.render.DisplayTextCache;
 import com.egehew.emtra.render.EmtraClientConfig;
 
 import org.mtr.mapping.holder.MutableText;
+import org.mtr.mapping.mapper.GraphicsHolder;
 import org.mtr.mod.InitClient;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -43,12 +44,16 @@ public abstract class JcmTextComponentMixin {
 	}
 
 	@Redirect(
-			method = "drawText(Lorg/mtr/mapping/mapper/GraphicsHolder;Lorg/mtr/mapping/mapper/GuiDrawing;Lorg/mtr/mapping/holder/Direction;Lcom/lx862/jcm/mod/render/text/TextInfo;)V",
+			// JCM 2.3.2 omits GuiDrawing. Only target the TextInfo overload that measures the text.
+			method = {
+					"drawText(Lorg/mtr/mapping/mapper/GraphicsHolder;Lorg/mtr/mapping/holder/Direction;Lcom/lx862/jcm/mod/render/text/TextInfo;)V",
+					"drawText(Lorg/mtr/mapping/mapper/GraphicsHolder;Lorg/mtr/mapping/mapper/GuiDrawing;Lorg/mtr/mapping/holder/Direction;Lcom/lx862/jcm/mod/render/text/TextInfo;)V"
+			},
 			at = @At(value = "INVOKE", target = "Lorg/mtr/mapping/mapper/GraphicsHolder;getTextWidth(Lorg/mtr/mapping/holder/MutableText;)I", remap = false),
 			require = 0,
 			remap = false
 	)
 	private int emtra$cachedTextWidth(MutableText text) {
-		return DisplayTextCache.getWidth(text);
+		return EmtraClientConfig.RENDER_OPTIMIZATIONS ? DisplayTextCache.getWidth(text) : GraphicsHolder.getTextWidth(text);
 	}
 }

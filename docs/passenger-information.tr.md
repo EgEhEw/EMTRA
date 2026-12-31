@@ -38,6 +38,8 @@ Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk 
 
 ## 3. Multimedya ve afişler
 
+Rota ayarlarının altında değişiklikleri görebilirsin. **Preview** ile önizlemeyi büyüt.
+
 ### Multimedia
 
 1. **Display** seçeneğini aç. **GIF playlist** içinde önce kaynak paketini seç. GIF’in üzerine gelerek büyüt, tıklayarak listeye ekle. **Back to packs** ile başka bir pakete geçip aynı listeye ekleme yapabilirsin. Köşedeki sayı oynatma sırasıdır. Aynı öğeye tekrar tıklarsan listeden çıkar.
@@ -51,9 +53,9 @@ Bu kılavuzdaki örnekler Minecraft 1.20.1 ve MTR 4.0.5 içindir. Oyuncular ilk 
 
 ### Posters
 
-- Aynı ölçüdeki tüm panolara tek görsel atamak için boyut grubunu seç. **Individual** tek bir vagon ve panoyu seçmeni sağlar. 3×3 galeride görselin üzerine gelince sağda araç içindeki görünümü açılır. Grup seçtiğinde oklarla panoları gezebilirsin. Seçim grubun tamamına uygulanır.
+- Her kart aynı ölçüdeki panolardan birini araç içinde gösterir. Yeşil tik gruptaki bütün panoların dolu olduğunu, sarı ~ ise bazı panoların boş olduğunu gösterir. Aynı ölçüdeki tüm panolara tek görsel atamak için karta tıkla. **Individual** ile farklı vagonlardaki panoları birlikte seç. Vagon adına tıklarsan o vagondaki bütün panoların seçimi değişir. **Select PNG** ile kaynak paketini ve ardından görseli seç. 3×3 galeride görselin üzerine gelince sağda araç içindeki görünümü açılır. Grup seçtiğinde oklarla panoları gezebilirsin. Seçim grubun tamamına uygulanır.
 - **Fit** tüm görseli oranını koruyarak sığdırır. Boşluklarda panelin özgün dokusu görünür. **Stretch** görseli esnetir. **Crop** ortadan kırpar. **Resize all** tüm diziyi, **Resize** açık grubu veya tek panoyu etkiler.
-- **Image pool** içinde dağıtılacak PNG'leri seç. **Back → Randomize all → Save** ile dağıtımı kaydet. Aynı havuzdaki her görsel bir kez kullanılana kadar tekrar yapılmaz. **Clear** boş panelin görünümünü geri getirir.
+- **Image pool** içinde dağıtılacak PNG'leri seç. **Back to packs → Back → Randomize all → Save** ile dağıtımı kaydet. Aynı havuzdaki her görsel bir kez kullanılana kadar tekrar yapılmaz. **Clear** boş panelin görünümünü geri getirir.
 
 ## 4. Hazır ayar kaydetme
 

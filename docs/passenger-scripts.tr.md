@@ -20,9 +20,19 @@ Betik listesinde **Back** seçimi korur. **Clear selection** betiği kaldırır.
 
 ## Sandbox ve izinler
 
-Varsayılan **Local sandbox ON** modunda EMTRA yalnızca aşağıda tanımlanan JavaScript alt kümesini yorumlar. JCM gerekmez. Betik salt okunur MTR sefer bilgilerini kullanır ve EMTRA ekranına çizim yapar. Genel Java veya eklenti sınıflarına, dosyalara, ağa ve oyun nesnelerine erişim sağlanmaz. Tanınmayan komutlar, döngüler ve değişken tanımları reddedilir. Betik eksikse veya çalışmazsa normal ekran akışı devam eder.
+**EMTRA → Config → Genel → Yolcu ekranları → Betik sandbox korumasını devre dışı bırak** seçeneği bu istemcideki bütün rota ve multimedya betiklerini yönetir. Başlangıçta ve kaynaklar yeniden yüklendiğinde seçenek **Kapalı** durumdadır. Bu durumda sandbox koruması etkindir. Sunucudan, depodan ve hazır ayarlardan izin alınmaz.
 
-**Local sandbox OFF** için uyumlu JCM gerekir. Bu seçenek seçili dosyayı JCM’nin Rhino motorunda **tam Java yetkisiyle** çalıştırır. Dosyalara ve ağa erişebilir. Yalnızca kodunu incelediğin bir dosyaya izin ver. Mod listesinden **EMTRA → Config → Genel → Yolcu ekranları · Yerel sandbox** bölümünü aç. İlgili betiğin **Açık** düğmesine bas, dosya kimliğini ve özetini kontrol ederek onayla. Onay aynı dosyayı kullanan bütün ekranlar için bu istemcide hemen geçerlidir. Depo ve hazır ayar dosyaları izin taşımaz. Sandbox’ı tekrar açmak için aynı bölümde betiğin **Kapalı** düğmesine bas. Kaynaklar yeniden yüklenince veya oyun kapanınca bütün izinler sıfırlanır. Daha önce çalışmış bir kodun etkileri otomatik geri alınmaz.
+**Sandbox koruması etkinken** EMTRA sınırlı JavaScript yorumlayıcısını kullanır. JCM gerekmez. Betik ekrana çizim yapabilir ve MTR sefer bilgilerini `trip` üzerinden okuyabilir. `mods.mtr`, `mods.msd`, `mods.jcm`, `mods.fangsu` ve `mods.magic` için `loaded` koşulu ve `version` metni kullanılabilir. Başka mod adları ve alanlar reddedilir. Mod sınıflarına, Java nesnelerine, dosyalara ve ağa doğrudan erişim yoktur.
+
+```js
+function render(screen, trip) {
+    if (mods.magic.loaded) {
+        screen.text(mods.magic.version, 20, 40, 18, "#ffffff")
+    }
+}
+```
+
+Seçeneği **Açık** konumuna getirerek korumayı kaldırmak için uyumlu JCM ve yerel onay gerekir. Bu durumda **tüm etkin paketlerdeki ekran betikleri** JCM Rhino üzerinden tam Java yetkisiyle çalışabilir. Dosyalara ve ağa erişebilirler. Korumayı yalnızca bütün paketlerine güveniyorsan kaldır. Korumayı geri açmak önceki işlemlerin etkilerini geri almaz.
 
 ## Betik yazma
 

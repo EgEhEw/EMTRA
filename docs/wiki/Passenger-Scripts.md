@@ -61,5 +61,8 @@ Animations update at up to 20 FPS and reset when trip data changes; static frame
 
 ## Sandbox Security and JCM Trusted Mode
 
-- **Local sandbox ON (default)**: Requires no external mods. EMTRA interprets only the restricted subset above with read-only trip data and zero access to Java classes, files, or networking.
-- **Local sandbox OFF (requires JCM)**: Executes the approved file inside JCM's Rhino engine with full Java access. Manage per-file exceptions under **Mods > EMTRA > Config > General > Passenger displays**. Verify the script ID and hash before approving; approvals are client-local (never stored in depots or presets) and reset automatically on resource reload or game restart.
+**Mods > EMTRA > Config > General > Passenger displays > Disable script sandbox** applies to all multimedia and route scripts on this client. The switch defaults to **Off** and returns to **Off** on resource reload. While it is off, the sandbox protects all display scripts.
+
+With the sandbox enabled, scripts can read MTR trip fields. The five supported names are `mods.mtr`, `mods.msd`, `mods.jcm`, `mods.fangsu` and `mods.magic`. Use `if (mods.magic.loaded)` to test availability and `mods.magic.version` as a text value. The parser rejects other mod names and fields. No Java objects, files or network access are exposed.
+
+Turning the switch **On** disables the sandbox after local confirmation and requires JCM. **All display scripts from every active pack gain full Java access**, including files and networking. Review every pack first. Depots and presets cannot disable the sandbox.

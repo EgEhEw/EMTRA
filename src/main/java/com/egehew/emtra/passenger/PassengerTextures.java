@@ -35,6 +35,8 @@ public final class PassengerTextures {
 	private static final ExecutorService CABIN_WORKER=worker("EMTRA cabin preview");
 	private static Future<Map<String,BufferedImage>> cabinImages;
 	private static JsonObject cabinManifest;
+	private static CabinKey pendingCabin;
+	private static final Set<CabinKey> missingCabins=new HashSet<>();
 	private static long lastCabin;
 	private record CabinKey(String model,String atlas,String face) {}
 
@@ -46,8 +48,19 @@ public final class PassengerTextures {
 		sweep();
 		Entry cached=CACHE.get(key);
 		if (cached!=null) return touch(cached);
+		if (missingCabins.contains(key) || CACHE.size()>=48) return null;
+		// A group list can request several models in a single frame. Finish the previous
+		// projection before replacing it, even when the next request is for another car.
+		if (pendingCabin!=null) {
+			if (!cabinImages.isDone()) return null;
+			var completed=pendingCabin;
+			pendingCabin=null;
+			var result=uploadCabin(completed);
+			if (completed.equals(key)) return result;
+			if (CACHE.size()>=48) return null;
+		}
 		if (root!=cabinManifest) {
-			if (cabinImages!=null) cabinImages.cancel(true);
+			pendingCabin=key;
 			cabinManifest=root;
 			cabinImages=CABIN_WORKER.submit(()->{
 				Map<String,BufferedImage> images=new HashMap<>();
@@ -60,17 +73,26 @@ public final class PassengerTextures {
 					}));
 				return images;
 			});
+			return null;
 		}
-		if (cabinImages==null || !cabinImages.isDone() || CACHE.size()>=48) return null;
+		return uploadCabin(key);
+	}
+
+	private static Identifier uploadCabin(CabinKey key) {
+		if (cabinImages==null) return null;
 		try {
-			BufferedImage image=cabinImages.get().get(screen.face());
-			if (image==null) return null;
+			BufferedImage image=cabinImages.get().get(key.face());
+			if (image==null) {
+				missingCabins.add(key);
+				return null;
+			}
 			var entry=new Entry();
 			upload(entry,image,true);
 			CACHE.put(key,entry);
 			return entry.texture;
 		} catch (Exception ex) {
-			EmtraMod.LOGGER.warn("Cannot load cabin {}",model,ex);
+			EmtraMod.LOGGER.warn("Cannot load cabin {}",key.model(),ex);
+			missingCabins.add(key);
 			cabinImages=null;
 			return null;
 		}
@@ -169,6 +191,8 @@ public final class PassengerTextures {
 		if (cabinImages!=null) cabinImages.cancel(true);
 		cabinImages=null;
 		cabinManifest=null;
+		pendingCabin=null;
+		missingCabins.clear();
 	}
 
 	public static void clear() {

@@ -182,7 +182,15 @@ public class PassengerChecks {
         check(!MultimediaScript.validId("emtra:multimedia/scripts/../x.js"));
         var trip=new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı","Fetihkapı","Vatan","#ed9600",false,false);
         var open=new MultimediaScript.Trip("T4","Mescid-i Selam","Fetihkapı","Vatan","Vatan","#ed9600",true,false);
-        for (var body:List.of("while (true) {}", "java.lang.System.exit(0);", "screen.text(trip.class,0,0,10,'#ffffff');",
+        check(MultimediaScript.sandboxed());
+        for (String mod:List.of("mtr","msd","magic","jcm","fangsu")) {
+            String source="function render(screen, trip) { if (mods."+mod+".loaded) { screen.text(mods."+mod+".version,2,22,14,'#ffffff') } }";
+            var script=new MultimediaScript(id,new java.io.ByteArrayInputStream(source.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            check(script.error()==null);
+            script.render(trip,0,false);
+        }
+        for (var body:List.of("if (mods.other.loaded) {}", "screen.text(mods.other.version,0,0,10,'#ffffff')",
+                "screen.text(mods.mtr.class,0,0,10,'#ffffff')", "while (true) {}", "java.lang.System.exit(0);", "screen.text(trip.class,0,0,10,'#ffffff');",
                 "screen.rect(0,0,50,50,'#123456');".repeat(65))) {
             var code="function render(screen, trip) { "+body+" }";
             var blocked=new MultimediaScript(id,new java.io.ByteArrayInputStream(code.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -198,9 +206,9 @@ public class PassengerChecks {
                 var image=wide.render(wideTrip,800,false).image();
                 check(image.getWidth()==1440 && image.getHeight()==160 && image.getRGB(345,104)==0xffed9600);
                 if (TrustedScript.available()) {
-                    wide.setTrusted(true);
+                    MultimediaScript.setSandboxed(false);
                     check(same(image,wide.render(wideTrip,800,true).image()));
-                    wide.setTrusted(false);
+                    MultimediaScript.setSandboxed(true);
                     System.out.println("Route script passed in sandbox and JCM Rhino");
                 }
                 ImageIO.write(image,"png",new File(args[0],"line_stops.png"));
@@ -216,9 +224,10 @@ public class PassengerChecks {
                 check(moving.animate() && !settled.animate() && !same(moving.image(),settled.image()));
                 check(!same(settled.image(),program.render(open,1200,false).image()));
                 if (TrustedScript.available()) {
-                    program.setTrusted(true);
+                    MultimediaScript.setSandboxed(false);
+                    check(!MultimediaScript.sandboxed());
                     check(program.trusted() && same(settled.image(),program.render(trip,1200,true).image()));
-                    program.setTrusted(false);
+                    MultimediaScript.setSandboxed(true);
                 }
                 ImageIO.write(settled.image(),"png",new File(args[0],name+".png"));
             }

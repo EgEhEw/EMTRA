@@ -3,7 +3,6 @@ package com.egehew.emtra.render.mixin;
 import com.egehew.emtra.compat.AlternatePlatformConfig;
 import com.egehew.emtra.data.SidingMufflerConfig;
 import com.egehew.emtra.duck.ISidingMufflerConfig;
-import com.egehew.emtra.render.EmtraClientConfig;
 import com.egehew.emtra.screen.SidingMufflerScreen;
 import org.mtr.core.data.Depot;
 import org.mtr.core.data.Siding;
@@ -30,12 +29,13 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.util.Collections;
 
 /**
  * Adds the "[✓] Advanced Muffler" checkbox and "[Edit]" button to MTR's {@link SidingScreen}.
- * Uses priority 1100 so it lays out cleanly after MAGIC's {@code SidingScreenMixin} (right beside "Cancellations"),
- * and dynamically follows the manual checkbox when MAGIC is not installed.
+ * Uses priority 1100 so it lays out cleanly after MAGIC's {@code SidingScreenMixin}:
+ * - MAGIC 1.5/1.6 puts "Cancellations" on its own row (y=228) and pushes dwell sliders down (y=248); sit beside it.
+ * - MAGIC 1.7+ puts "Cancellations" on the manual row (y=208) and keeps dwell sliders at y=228; sit cleanly below.
+ * - Without MAGIC, follow the manual checkbox and dwell sliders dynamically.
  */
 @Mixin(value = SidingScreen.class, priority = 1100, remap = false)
 public abstract class SidingMufflerScreenMixin extends SavedRailScreenBase<Siding, Depot> {
@@ -93,9 +93,16 @@ public abstract class SidingMufflerScreenMixin extends SavedRailScreenBase<Sidin
 
 	@Inject(method = "render", at = @At("HEAD"))
 	private void emtra$updateMufflerControlsPosition(GraphicsHolder graphicsHolder, int mouseX, int mouseY, float delta, CallbackInfo ci) {
-		if (emtra$mufflerCheckbox != null && !AlternatePlatformConfig.isMagicPresent()) {
+		if (emtra$mufflerCheckbox != null && !emtra$hasLegacyMagicCancellationRow()) {
 			emtra$positionMufflerControls();
 		}
+	}
+
+	@Unique
+	private boolean emtra$hasLegacyMagicCancellationRow() {
+		return AlternatePlatformConfig.isMagicPresent()
+				&& sliderDwellTimeMin != null
+				&& sliderDwellTimeMin.getY2() >= buttonIsManual.getY2() + 36;
 	}
 
 	@Unique
@@ -105,23 +112,7 @@ public abstract class SidingMufflerScreenMixin extends SavedRailScreenBase<Sidin
 		}
 		final SidingMufflerConfig updated;
 		if (checked) {
-			if (emtra$lastCustomConfig != null) {
-				updated = emtra$lastCustomConfig.withEnabled(true);
-			} else {
-				updated = new SidingMufflerConfig(
-						true,
-						true,
-						EmtraClientConfig.TRAIN_MUFFLE_VOLUME,
-						EmtraClientConfig.TRAIN_MUFFLE_TREBLE,
-						EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN,
-						EmtraClientConfig.TRAIN_MUFFLE_FADE_MS,
-						EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS,
-						100,
-						100,
-						15,
-						Collections.emptyMap()
-				);
-			}
+			updated = (emtra$lastCustomConfig == null ? SidingMufflerConfig.DEFAULT : emtra$lastCustomConfig).withEnabled(true);
 			emtra$lastCustomConfig = updated;
 		} else {
 			final SidingMufflerConfig current = emtra$readSidingConfig();
@@ -148,13 +139,14 @@ public abstract class SidingMufflerScreenMixin extends SavedRailScreenBase<Sidin
 
 		final int startX;
 		final int y;
-		if (AlternatePlatformConfig.isMagicPresent()) {
-			// MAGIC places "Cancellations" at x = 20, y = 228, w = 120. Sit neatly right beside it.
+		if (emtra$hasLegacyMagicCancellationRow()) {
+			// MAGIC 1.5/1.6 places "Cancellations" at x = 20, y = 228, w = 120. Sit neatly right beside it.
 			startX = 148;
 			y = buttonIsManual.getY2() + 20;
 		} else {
 			startX = 20;
-			y = buttonIsManual.isChecked2() ? sliderDwellTimeSec.getY2() + 34 : buttonIsManual.getY2() + 24;
+			final int rawY = buttonIsManual.isChecked2() ? sliderDwellTimeSec.getY2() + 34 : buttonIsManual.getY2() + 24;
+			y = Math.min(rawY, Math.max(buttonIsManual.getY2() + 24, getHeightMapped() - 24));
 		}
 		final int editX = startX + checkboxWidth + 4;
 		final int editWidth = Math.max(44, Math.min(preferredEditWidth, getWidthMapped() - editX - 16));

@@ -50,6 +50,7 @@ classpath = [
     cached('org.apache.logging.log4j', 'log4j-api', '2.20.0', any_version=True),
     cached('org.ow2.asm', 'asm', '9.7.1'),
     cached('org.ow2.asm', 'asm-tree', '9.7.1'),
+    cached('it.unimi.dsi', 'fastutil', '8.5.9'),
     cached('org.lwjgl', 'lwjgl', '3.3.1'),
     cached('org.lwjgl', 'lwjgl-opengl', '3.3.1'),
     cached('org.lwjgl', 'lwjgl-openal', '3.3.1', any_version=True),

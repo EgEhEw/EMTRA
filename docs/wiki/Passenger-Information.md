@@ -26,11 +26,13 @@ Panel layout options:
 - **Formatting**: Configure **Direction** (Left/Right), **Transfers**, **Badge** (Circle, Capsule, Off), **Labels** (Alternate, Above, Below), and **Font** scale (60% to 140%).
 - Opposite directions with the same line number and reversed station order automatically merge into a single clean path; branches and separate station platforms remain aligned cleanly.
 
+The current route map is previewed below the controls. **Preview** opens the larger view.
+
 ## Multimedia Tab
 
 ### Power, Boot, and Display Settings
 
-- Toggle **Display** and **Boot**, and adjust **Boot time** (5 to 60 s), **IPS** effect level (0 to 3), and **Brightness** (10% to 100%).
+- Toggle **Display** and **Boot**, and adjust **Boot time** (5 to 60 s) and **Brightness** (10% to 100%).
 - **System** selects the simulated OS boot sequence:
   - **Linux**: Choose **systemd-boot** or **GRUB**, followed by kernel logs and SDDM (Plasma X11) with customizable **SDDM wallpaper** (`multimedia/wallpapers/`).
   - **Windows XP**: Animated loading bar.
@@ -52,7 +54,7 @@ Open **Multimedia > Screens** to assign content across individual screens or gro
 
 ## Posters Tab
 
-- **Size Groups**: SFRAME slots are grouped by exact pixel dimensions (`width x height`). Click a group to assign one PNG to every matching frame on the train, or click **Individual** to edit a single car and slot.
+- **Size Groups** show an in-car preview for each frame size. A green check means every panel has an image. Amber ~ means some panels are empty. Click a card to assign one PNG to every matching frame on the train, or click **Individual** to select panels across multiple cars. Click the car name to toggle the entire car. Open **Select PNG**, choose a pack and pick a thumbnail. Each panel uses its own dimensions.
 - **Resizing**: Choose **Fit** (default, keeps original frame texture in margins), **Stretch**, or **Crop** via **Resize all** or per-group/per-panel **Resize**.
 - **Randomization**: Configure **Image pool** to choose eligible PNGs, then click **Randomize all** and **Save**. The shuffle draws every eligible image once before repeating and preserves sizing settings.
 

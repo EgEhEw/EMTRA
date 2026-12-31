@@ -12,7 +12,8 @@ parser.add_argument('--magic-jar', type=Path, help='Optional MAGIC jar for compa
 parser.add_argument('--fangsu-jar', type=Path, help='Optional FangSu jar for the replacement door scan checks')
 parser.add_argument('--obj-pack', type=Path, help='Optional MTR OBJ vehicle pack with EMTRA surfaces')
 parser.add_argument('--abb-pack', type=Path, help='Optional ABB zip with version 1 surface manifest')
-parser.add_argument('--jcm-jar', type=Path, help='Optional JCM Rhino bridge integration test')
+parser.add_argument('--jcm-jar', type=Path, help='Optional JCM PIDS and Rhino bridge integration tests')
+parser.add_argument('--emtra-jar', type=Path, help='Compiled EMTRA jar to check PIDS redirects against --jcm-jar')
 parser.add_argument('--poster-pack', type=Path, help='Optional EMTRA multimedia sample pack for GIF integration checks')
 parser.add_argument('--preset', type=Path, help='Test a copy of an existing passenger preset')
 parser.add_argument('--previews', type=Path, help='Optional folder for passenger display previews')
@@ -58,6 +59,10 @@ sources += [source_root / 'EmtraMod.java', source_root / 'render/PidsTextPatch.j
             source_root / 'render/VehicleSeatMath.java', source_root / 'render/VehicleRiderMath.java',
             source_root / 'render/VehicleSeatPosePatch.java', source_root / 'render/RemotePlayerRidePatch.java',
             source_root / 'render/VehicleStopSmoothing.java']
+if args.emtra_jar:
+    if not args.jcm_jar:
+        parser.error('--emtra-jar requires --jcm-jar')
+    sources.append(root / 'tests/JcmTextChecks.java')
 with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
     classpath = ':'.join(str(path.resolve()) for path in [root / 'src/main/resources', *jars])
     subprocess.run(['javac', '-proc:none', '--release', '17', '-cp', classpath, '-d', directory,
@@ -69,6 +74,9 @@ with tempfile.TemporaryDirectory(prefix='emtra-checks-') as directory:
     subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath, 'PassengerPresetChecks',
                     str(args.preset.resolve()) if args.preset else '', str(args.poster_pack.resolve()) if args.poster_pack else ''],
                    cwd=root, check=True)
+    if args.emtra_jar:
+        pids_classpath = ':'.join([directory, str(args.emtra_jar.resolve()), str(args.jcm_jar.resolve()), classpath])
+        subprocess.run(['java', '-cp', pids_classpath, 'JcmTextChecks'], cwd=root, check=True)
     if args.abb_pack:
         subprocess.run(['java', '-Djava.awt.headless=true', '-cp', directory + ':' + classpath, 'AbbSurfaceChecks',
                         str(args.abb_pack.resolve()), *([str(args.previews.resolve())] if args.previews else [])], cwd=root, check=True)

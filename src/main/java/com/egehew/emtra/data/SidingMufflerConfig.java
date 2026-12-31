@@ -32,6 +32,7 @@ public final class SidingMufflerConfig {
 	public static final SidingMufflerConfig DEFAULT = new SidingMufflerConfig(
 			false,
 			true,
+			100,
 			55,
 			25,
 			85,
@@ -45,6 +46,7 @@ public final class SidingMufflerConfig {
 
 	public final boolean enabled;
 	public final boolean muffleActive;
+	public final int strength;
 	public final int volume;
 	public final int treble;
 	public final int doorOpen;
@@ -58,6 +60,7 @@ public final class SidingMufflerConfig {
 	public SidingMufflerConfig(
 			boolean enabled,
 			boolean muffleActive,
+			int strength,
 			int volume,
 			int treble,
 			int doorOpen,
@@ -70,6 +73,7 @@ public final class SidingMufflerConfig {
 	) {
 		this.enabled = enabled;
 		this.muffleActive = muffleActive;
+		this.strength = clamp(strength, 0, 100);
 		this.volume = clamp(volume, 0, 100);
 		this.treble = clamp(treble, 0, 100);
 		this.doorOpen = clamp(doorOpen, 0, 100);
@@ -96,12 +100,20 @@ public final class SidingMufflerConfig {
 		}
 	}
 
+	public boolean active(boolean globalActive) {
+		return enabled ? muffleActive : globalActive;
+	}
+
+	public int strengthPercent(int globalStrength) {
+		return enabled ? strength : globalStrength;
+	}
+
 	public SidingMufflerConfig withEnabled(boolean newEnabled) {
 		if (newEnabled == enabled) {
 			return this;
 		}
 		return new SidingMufflerConfig(
-				newEnabled, muffleActive, volume, treble, doorOpen, fadeMs, doorFadeMs,
+				newEnabled, muffleActive, strength, volume, treble, doorOpen, fadeMs, doorFadeMs,
 				otherTrainsPercent, worldPercent, unlistedTrainPercent, soundOverrides
 		);
 	}
@@ -157,6 +169,7 @@ public final class SidingMufflerConfig {
 		sb.append("v2")
 				.append(";en=1")
 				.append(";act=").append(muffleActive ? 1 : 0)
+				.append(";strength=").append(strength)
 				.append(";vol=").append(volume)
 				.append(";trb=").append(treble)
 				.append(";dop=").append(doorOpen)
@@ -185,6 +198,7 @@ public final class SidingMufflerConfig {
 		}
 		boolean enabled = false;
 		boolean muffleActive = DEFAULT.muffleActive;
+		int strength = DEFAULT.strength;
 		int volume = DEFAULT.volume;
 		int treble = DEFAULT.treble;
 		int doorOpen = DEFAULT.doorOpen;
@@ -215,6 +229,7 @@ public final class SidingMufflerConfig {
 			switch (key) {
 				case "en" -> enabled = n != 0;
 				case "act" -> muffleActive = n != 0;
+				case "strength" -> strength = n;
 				case "vol" -> volume = n;
 				case "trb" -> treble = n;
 				case "dop" -> doorOpen = n;
@@ -234,7 +249,7 @@ public final class SidingMufflerConfig {
 			return DEFAULT;
 		}
 		return new SidingMufflerConfig(
-				true, muffleActive, volume, treble, doorOpen, fadeMs, doorFadeMs,
+				true, muffleActive, strength, volume, treble, doorOpen, fadeMs, doorFadeMs,
 				otherTrainsPercent, worldPercent, unlistedTrainPercent, overrides
 		);
 	}
@@ -301,6 +316,7 @@ public final class SidingMufflerConfig {
 		if (!(o instanceof SidingMufflerConfig that)) return false;
 		return enabled == that.enabled
 				&& muffleActive == that.muffleActive
+				&& strength == that.strength
 				&& volume == that.volume
 				&& treble == that.treble
 				&& doorOpen == that.doorOpen
@@ -314,7 +330,7 @@ public final class SidingMufflerConfig {
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(enabled, muffleActive, volume, treble, doorOpen, fadeMs, doorFadeMs,
+		return Objects.hash(enabled, muffleActive, strength, volume, treble, doorOpen, fadeMs, doorFadeMs,
 				otherTrainsPercent, worldPercent, unlistedTrainPercent, soundOverrides);
 	}
 }

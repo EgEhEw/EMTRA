@@ -23,6 +23,7 @@ Editable via **Mods > EMTRA > Config** or `config/emtra-client.properties`:
 | Option | Default | Description |
 | --- | --- | --- |
 | `trainMuffle` | `true` | Enables cabin muffling while riding a vehicle. |
+| `trainMuffleStrength` | `100` | Live strength for vehicles without Advanced Muffler. At 0% cabin muffling is off. At 100% the full configured effect applies. |
 | `trainMuffleVolume` | `55` | Remaining exterior volume at full muffle (percent). |
 | `trainMuffleTreble` | `10` | Remaining high-frequency energy at full muffle (percent; lower sounds more muffled). |
 | `trainMuffleDoorOpen` | `75` | Percentage of the muffle removed when doors are fully open. |
@@ -31,7 +32,9 @@ Editable via **Mods > EMTRA > Config** or `config/emtra-client.properties`:
 
 ### Per-Siding and Per-Sound Muffler Overrides
 
-From the MTR siding editor, you can open the **Advanced Muffler** screen to inspect the individual sound files attached to the selected vehicle and toggle or customize muffling per sound event.
+New sidings start with **Advanced Muffler** off and follow the client settings above. Enable it in the MTR siding editor to use an independent profile. The global switch and all global muffling values then have no effect on vehicles from that siding.
+
+**Muffle strength** adjusts the overall effect from 0% to 100%. The **Motor** row controls all detected motor sounds together. For older profiles with different motor levels, the row shows the first motor's level and the original levels remain intact until you change the motor control or reset the profile. Other sounds keep their own controls.
 
 ## Audio Debugging
 

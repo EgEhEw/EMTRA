@@ -79,8 +79,10 @@ public final class PassengerSurfaces {
 	private static final Map<String,MultimediaScript> SCRIPTS=new HashMap<>();
 	public static MultimediaScript script(String id) { return SCRIPTS.get(id); }
 
-	private static final Map<String,List<String>> GIF_PACKS=new TreeMap<>();
-	public static Map<String,List<String>> gifPacks() { return Collections.unmodifiableMap(GIF_PACKS); }
+	private static final Map<String,Map<String,List<String>>> PACKS=new HashMap<>();
+	public static Map<String,List<String>> packs(String folder) {
+		return Collections.unmodifiableMap(PACKS.getOrDefault(folder,Map.of()));
+	}
 
 	// MTR exposes the winning asset but not its pack ID. Use the same active resource manager
 	// so a higher-priority replacement is listed only once, under its actual owner.
@@ -121,8 +123,8 @@ public final class PassengerSurfaces {
 		PARTS.clear();
 		VEHICLES.clear();
 		ASSETS.clear();
-		GIF_PACKS.clear();
-		SCRIPTS.values().forEach(script->script.setTrusted(false));
+		PACKS.clear();
+		MultimediaScript.reloadSandbox();
 		SCRIPTS.clear();
 		CABINS.clear();
 		DISPLAYS.clear();
@@ -169,11 +171,11 @@ public final class PassengerSurfaces {
 					if (folder.equals("posters")) POSTERS.put(name,new Image(id,size[0],size[1]));
 					ASSETS.add(name);
 					IDENTIFIERS.put(name,id);
-					if (folder.equals("multimedia/media")) GIF_PACKS.computeIfAbsent(resourcePack(id),k->new ArrayList<>()).add(name);
+					PACKS.computeIfAbsent(folder,k->new TreeMap<>()).computeIfAbsent(resourcePack(id),k->new ArrayList<>()).add(name);
 				}
 			});
 		}
-		GIF_PACKS.replaceAll((pack,items)->items.stream().sorted().toList());
+		PACKS.values().forEach(packs->packs.replaceAll((pack,items)->items.stream().sorted().toList()));
 	}
 
 	private static void load(JsonObject root,Map<String,JsonObject> manifests) {

@@ -116,7 +116,7 @@ public final class SoundFilters {
 			} else {
 				door = approach(door, doorTarget, doorFadeMs / 1000F, seconds);
 			}
-			muffle = riding * (1 - door * doorOpenPct / 100F);
+			muffle = riding * (1 - door * doorOpenPct / 100F) * activeCfg.strengthPercent(EmtraClientConfig.TRAIN_MUFFLE_STRENGTH) / 100F;
 			final boolean vehicleSounds = !MtrSounds.isEmpty() && (occlusionActive() || EmtraClientConfig.SOUND_DEBUG || muffle > EPSILON);
 			if (muffle <= EPSILON && !vehicleSounds && !anyAttached) {
 				return;
@@ -224,9 +224,6 @@ public final class SoundFilters {
 	/** 1 while riding (and the muffle is enabled), else 0; also sets {@link #doorTarget}. */
 	private static float findMuffleTarget() {
 		// Retain the last cabin during the alighting fade.
-		if (!EmtraClientConfig.TRAIN_MUFFLE) {
-			return 0;
-		}
 		final long ridingVehicleId = VehicleRidingMovementAccessor.emtra$getRidingVehicleId();
 		if (ridingVehicleId == 0) {
 			return 0;
@@ -247,7 +244,7 @@ public final class SoundFilters {
 		}
 		cabinConfig = resolveSidingMufflerConfig(vehicle);
 		cabinSidingId = vehicle.vehicleExtraData != null ? vehicle.vehicleExtraData.getSidingId() : 0;
-		if (cabinConfig.enabled && !cabinConfig.muffleActive) {
+		if (!cabinConfig.active(EmtraClientConfig.TRAIN_MUFFLE)) {
 			return 0;
 		}
 		cabinVehicleId = ridingVehicleId;

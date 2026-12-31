@@ -2,7 +2,6 @@ package com.egehew.emtra.screen;
 
 import com.egehew.emtra.data.SidingMufflerConfig;
 import com.egehew.emtra.duck.ISidingMufflerConfig;
-import com.egehew.emtra.render.EmtraClientConfig;
 import com.egehew.emtra.sound.VehicleSoundInspector;
 import com.egehew.emtra.sound.VehicleSoundInspector.InspectionResult;
 import com.egehew.emtra.sound.VehicleSoundInspector.SoundEntry;
@@ -27,7 +26,6 @@ import javax.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
@@ -54,11 +52,10 @@ public class SidingMufflerScreen extends MTRScreenBase {
 	private final ButtonWidgetExtension buttonReset;
 	private final ButtonWidgetExtension buttonDone;
 
-	private int volume;
-	private int treble;
-	private int doorOpen;
-	private int fadeMs;
-	private int doorFadeMs;
+	private SidingMufflerConfig profile;
+	private int strength;
+	private final SoundSetting motor = new SoundSetting(true, 100);
+	private boolean motorEdited;
 
 	private final SoundSetting otherTrainsSetting = new SoundSetting(true, 100);
 	private final SoundSetting worldSetting = new SoundSetting(true, 100);
@@ -76,17 +73,19 @@ public class SidingMufflerScreen extends MTRScreenBase {
 		loadFromConfig(current);
 
 		section("gui.emtra.siding_muffler.section_values");
-		filterSlider("options.emtra.train_muffle_volume", 20, 5, v -> v * 5 + "%", () -> volume, value -> volume = value);
-		filterSlider("options.emtra.train_muffle_treble", 20, 5, v -> v * 5 + "%", () -> treble, value -> treble = value);
-		filterSlider("options.emtra.train_muffle_door_open", 20, 5, v -> v * 5 + "%", () -> doorOpen, value -> doorOpen = value);
-		filterSlider("options.emtra.train_muffle_fade", 25, 100, v -> v * 100 + " ms", () -> fadeMs, value -> fadeMs = value);
-		filterSlider("options.emtra.train_muffle_door_fade", 20, 50, v -> v * 50 + " ms", () -> doorFadeMs, value -> doorFadeMs = value);
+		filterSlider("options.emtra.muffle_strength", 100, 1, v -> v + "%", () -> strength, value -> strength = value);
 
 		section("gui.emtra.siding_muffler.section_vehicle_sounds");
 		if (inspection.sounds.isEmpty()) {
 			note("gui.emtra.siding_muffler.no_vehicle_sounds");
 		} else {
+			boolean motorShown = false;
 			for (final SoundEntry entry : inspection.sounds) {
+				if (entry.defaultCategory == SidingMufflerConfig.CATEGORY_MOTOR) {
+					if (!motorShown) soundToggleSliderRow("gui.emtra.siding_muffler.motor", null, null, motor);
+					motorShown = true;
+					continue;
+				}
 				final SoundSetting setting = soundSettings.get(entry.soundId);
 				if (setting != null) {
 					soundToggleSliderRow(null, entry.displayLabel, entry.soundId, setting);
@@ -121,61 +120,49 @@ public class SidingMufflerScreen extends MTRScreenBase {
 	}
 
 	private void loadFromConfig(SidingMufflerConfig cfg) {
-		soundSettings.clear();
-		if (cfg.enabled) {
-			this.volume = cfg.volume;
-			this.treble = cfg.treble;
-			this.doorOpen = cfg.doorOpen;
-			this.fadeMs = cfg.fadeMs;
-			this.doorFadeMs = cfg.doorFadeMs;
-			otherTrainsSetting.load(cfg.otherTrainsPercent, 100);
-			worldSetting.load(cfg.worldPercent, 100);
-			unlistedSetting.load(cfg.unlistedTrainPercent, 15);
-			for (final SoundEntry entry : inspection.sounds) {
-				final int def = defaultPercent(entry);
-				final Integer saved = cfg.soundOverrides.get(entry.soundId);
-				final SoundSetting setting = new SoundSetting(true, def);
-				setting.load(saved != null ? saved : def, def);
-				soundSettings.put(entry.soundId, setting);
+		profile = cfg.enabled ? cfg : SidingMufflerConfig.DEFAULT;
+		strength = profile.strength;
+		otherTrainsSetting.load(profile.otherTrainsPercent, 100);
+		worldSetting.load(profile.worldPercent, 100);
+		unlistedSetting.load(profile.unlistedTrainPercent, 15);
+		motorEdited = false;
+		boolean firstMotor = true;
+		for (final SoundEntry entry : inspection.sounds) {
+			final int def = defaultPercent(entry);
+			final int saved = profile.soundOverrides.getOrDefault(entry.soundId, def);
+			if (entry.defaultCategory == SidingMufflerConfig.CATEGORY_MOTOR) {
+				if (firstMotor) motor.load(saved, def);
+				firstMotor = false;
+			} else {
+				soundSettings.computeIfAbsent(entry.soundId, key -> new SoundSetting(true, def)).load(saved, def);
 			}
-		} else {
-			resetToDefaults();
 		}
 	}
 
 	private void resetToDefaults() {
-		this.volume = EmtraClientConfig.TRAIN_MUFFLE_VOLUME;
-		this.treble = EmtraClientConfig.TRAIN_MUFFLE_TREBLE;
-		this.doorOpen = EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN;
-		this.fadeMs = EmtraClientConfig.TRAIN_MUFFLE_FADE_MS;
-		this.doorFadeMs = EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS;
-		otherTrainsSetting.load(100, 100);
-		worldSetting.load(100, 100);
-		unlistedSetting.load(15, 15);
-		for (final SoundEntry entry : inspection.sounds) {
-			final int def = defaultPercent(entry);
-			final SoundSetting existing = soundSettings.get(entry.soundId);
-			if (existing != null) {
-				existing.load(def, def);
-			} else {
-				soundSettings.put(entry.soundId, new SoundSetting(true, def));
-			}
-		}
+		loadFromConfig(SidingMufflerConfig.DEFAULT);
 	}
 
 	private SidingMufflerConfig buildConfig() {
 		final LinkedHashMap<String, Integer> overrides = new LinkedHashMap<>();
-		for (final Map.Entry<String, SoundSetting> entry : soundSettings.entrySet()) {
-			overrides.put(entry.getKey(), entry.getValue().effectivePercent());
+		for (final SoundEntry entry : inspection.sounds) {
+			if (entry.defaultCategory == SidingMufflerConfig.CATEGORY_MOTOR) {
+				// Preserve legacy per-file levels until the shared control is edited.
+				overrides.put(entry.soundId, motorEdited ? motor.effectivePercent() :
+						profile.soundOverrides.getOrDefault(entry.soundId, defaultPercent(entry)));
+			} else {
+				overrides.put(entry.soundId, soundSettings.get(entry.soundId).effectivePercent());
+			}
 		}
 		return new SidingMufflerConfig(
 				true,
-				true,
-				volume,
-				treble,
-				doorOpen,
-				fadeMs,
-				doorFadeMs,
+				profile.muffleActive,
+				strength,
+				profile.volume,
+				profile.treble,
+				profile.doorOpen,
+				profile.fadeMs,
+				profile.doorFadeMs,
 				otherTrainsSetting.effectivePercent(),
 				worldSetting.effectivePercent(),
 				unlistedSetting.effectivePercent(),
@@ -412,13 +399,17 @@ public class SidingMufflerScreen extends MTRScreenBase {
 	private void soundToggleSliderRow(@Nullable String labelKey, @Nullable String literalLabel, @Nullable String soundId, SoundSetting setting) {
 		final Row[] holder = new Row[1];
 		final ButtonWidgetExtension toggle = new ButtonWidgetExtension(0, 0, 0, 16, TextHelper.literal(""), pressed -> {
+			if (setting == motor) motorEdited = true;
 			setting.enabled = !setting.enabled;
 			if (holder[0] != null) {
 				holder[0].refresh();
 			}
 		});
 		// Steps 0..19 represent 5%..100% (minValue = 5, stepSize = 5); toggle button turns muffle On/Off cleanly.
-		final ConfigSlider slider = new ConfigSlider(19, 5, 5, step -> (5 + step * 5) + "%", value -> setting.percent = value);
+		final ConfigSlider slider = new ConfigSlider(19, 5, 5, step -> (5 + step * 5) + "%", value -> {
+			if (setting == motor && value != setting.percent) motorEdited = true;
+			setting.percent = value;
+		});
 		holder[0] = Row.soundControl(labelKey, literalLabel, soundId, toggle, slider, setting);
 		rows.add(holder[0]);
 	}

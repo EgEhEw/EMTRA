@@ -2,7 +2,7 @@ package com.egehew.emtra.passenger;
 
 import org.mtr.libraries.com.google.gson.Gson;
 
-/** Optional JCM bridge, only reached after local, per-resource approval. Never used by the pack parser. */
+/** Optional JCM bridge, only reached after local session approval. Never used by the pack parser. */
 public final class TrustedScript {
 	private static final String RHINO="com.lx862.mtrscripting.lib.org.mozilla.javascript.";
 	private static final String FACTORY="com.lx862.mtrscripting.core.rhinojs.MTRRhinoContextFactory";
@@ -28,7 +28,7 @@ public final class TrustedScript {
 			Object scope=context.getMethod("initStandardObjects").invoke(cx);
 			Object canvas=context.getMethod("javaToJS",Object.class,scopeType).invoke(null,screen,scope);
 			objects.getMethod("putProperty",scopeType,String.class,Object.class).invoke(null,scope,"screen",canvas);
-			String code=script.source+"\nrender(screen,Object.freeze("+JSON.toJson(trip)+"));";
+			String code="var mods="+JSON.toJson(MultimediaScript.modules())+";\n"+script.source+"\nrender(screen,Object.freeze("+JSON.toJson(trip)+"));";
 			if (script.trusted()) context.getMethod("evaluateString",scopeType,String.class,String.class,int.class,Object.class)
 					.invoke(cx,scope,code,script.id,1,null);
 		} finally { context.getMethod("exit").invoke(null); }

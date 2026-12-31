@@ -55,6 +55,7 @@ public final class EmtraClientConfig {
 	public static final boolean MTR_SOUND_OCCLUSION = true;
 	/** Muffle sounds while riding a train (enabled by default). */
 	public static volatile boolean TRAIN_MUFFLE;
+	public static volatile int TRAIN_MUFFLE_STRENGTH = 100;
 	/** Volume of outside sounds at full muffle, in percent. */
 	public static volatile int TRAIN_MUFFLE_VOLUME;
 	/** High frequencies left in outside sounds at full muffle, in percent (lower = more muffled). */
@@ -88,6 +89,7 @@ public final class EmtraClientConfig {
 		defaults.setProperty("swayDebug", "false");
 		defaults.setProperty("subdivideModels", "true");
 		defaults.setProperty("trainMuffle", "true");
+		defaults.setProperty("trainMuffleStrength","100");
 		defaults.setProperty("trainMuffleVolume", "55");
 		defaults.setProperty("trainMuffleTreble", "10");
 		defaults.setProperty("trainMuffleDoorOpen", "75");
@@ -128,6 +130,7 @@ public final class EmtraClientConfig {
 		SWAY_DEBUG = bool(properties, "swayDebug", false);
 		SUBDIVIDE_MODELS = bool(properties, "subdivideModels", true);
 		TRAIN_MUFFLE = bool(properties, "trainMuffle", true);
+		TRAIN_MUFFLE_STRENGTH = integer(properties,"trainMuffleStrength",100,0,100);
 		TRAIN_MUFFLE_VOLUME = integer(properties, "trainMuffleVolume", 55, 0, 100);
 		TRAIN_MUFFLE_TREBLE = integer(properties, "trainMuffleTreble", 10, 0, 100);
 		TRAIN_MUFFLE_DOOR_OPEN = integer(properties, "trainMuffleDoorOpen", 75, 0, 100);
@@ -155,6 +158,7 @@ public final class EmtraClientConfig {
 		properties.setProperty("swayDebug", String.valueOf(SWAY_DEBUG));
 		properties.setProperty("subdivideModels", String.valueOf(SUBDIVIDE_MODELS));
 		properties.setProperty("trainMuffle", String.valueOf(TRAIN_MUFFLE));
+		properties.setProperty("trainMuffleStrength",String.valueOf(TRAIN_MUFFLE_STRENGTH));
 		properties.setProperty("trainMuffleVolume", String.valueOf(TRAIN_MUFFLE_VOLUME));
 		properties.setProperty("trainMuffleTreble", String.valueOf(TRAIN_MUFFLE_TREBLE));
 		properties.setProperty("trainMuffleDoorOpen", String.valueOf(TRAIN_MUFFLE_DOOR_OPEN));

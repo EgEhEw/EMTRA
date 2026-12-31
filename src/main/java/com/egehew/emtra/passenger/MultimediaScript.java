@@ -35,7 +35,48 @@ public final class MultimediaScript {
 	final String source;
 	private final List<Command> commands=new ArrayList<>();
 	private final String error;
-	private volatile boolean trusted;
+	private static volatile boolean trusted;
+	private static volatile long generation;
+	public static long generation() { return generation; }
+	public static boolean sandboxed() { return !trusted; }
+	public static void setSandboxed(boolean enabled) {
+		trusted=!enabled && TrustedScript.available();
+	}
+	static void reloadSandbox() {
+		trusted=false;
+		generation++;
+	}
+
+	// Resolve only fixed loader IDs. No class, object or method name comes from a pack.
+	public record ModInfo(boolean loaded,String version) {}
+	private static class Modules {
+		static final java.util.Map<String,ModInfo> DATA=java.util.Map.of(
+				"mtr",read("mtr"),"msd",read("msd"),"jcm",read("jsblock"),
+				"fangsu",read("fangsu"),"magic",read("jme"));
+		static ModInfo read(String id) {
+			try {
+				Class<?> loader=Class.forName("net.minecraftforge.fml.ModList");
+				Object list=loader.getMethod("get").invoke(null);
+				var container=(java.util.Optional<?>)loader.getMethod("getModContainerById",String.class).invoke(list,id);
+				if (container.isPresent()) {
+					Object info=Class.forName("net.minecraftforge.fml.ModContainer").getMethod("getModInfo").invoke(container.get());
+					return new ModInfo(true,Class.forName("net.minecraftforge.forgespi.language.IModInfo").getMethod("getVersion").invoke(info).toString());
+				}
+			} catch (ReflectiveOperationException | LinkageError ignored) {}
+			try {
+				Class<?> loader=Class.forName("net.fabricmc.loader.api.FabricLoader");
+				Object list=loader.getMethod("getInstance").invoke(null);
+				var container=(java.util.Optional<?>)loader.getMethod("getModContainer",String.class).invoke(list,id);
+				if (container.isPresent()) {
+					Object info=Class.forName("net.fabricmc.loader.api.ModContainer").getMethod("getMetadata").invoke(container.get());
+					Object version=Class.forName("net.fabricmc.loader.api.metadata.ModMetadata").getMethod("getVersion").invoke(info);
+					return new ModInfo(true,(String)Class.forName("net.fabricmc.loader.api.Version").getMethod("getFriendlyString").invoke(version));
+				}
+			} catch (ReflectiveOperationException | LinkageError ignored) {}
+			return new ModInfo(false,"");
+		}
+	}
+	static java.util.Map<String,ModInfo> modules() { return Modules.DATA; }
 
 	public MultimediaScript(String id,InputStream in) throws IOException {
 		if (!validId(id) && !routeId(id)) throw new IOException("Invalid script path");
@@ -52,7 +93,6 @@ public final class MultimediaScript {
 	}
 	public String error() { return trusted ? null : error; }
 	public boolean trusted() { return trusted; }
-	public void setTrusted(boolean value) { trusted=value && TrustedScript.available(); }
 
 	public Picture render(Trip trip,long elapsed,boolean allowHost) throws Exception {
 		var canvas=new Canvas(trip,elapsed,routeId(id));
@@ -192,13 +232,20 @@ public final class MultimediaScript {
 			while (!take("}")) {
 				if (++count>64 || depth>4) throw invalid();
 				if (take("if")) {
-					need("("); boolean invert=take("!"); need("trip"); need(".");
-					java.util.function.Predicate<Trip> test=switch(word()) {
-						case "doorsOpen" -> Trip::doorsOpen;
-						case "terminating" -> Trip::terminating;
-						case "nextStop" -> t->!t.nextStop.isEmpty();
-						default -> throw invalid();
-					};
+					need("("); boolean invert=take("!");
+					java.util.function.Predicate<Trip> test;
+					if (take("mods")) {
+						var info=module("loaded");
+						test=t->info.loaded();
+					} else {
+						need("trip"); need(".");
+						test=switch(word()) {
+							case "doorsOpen" -> Trip::doorsOpen;
+							case "terminating" -> Trip::terminating;
+							case "nextStop" -> t->!t.nextStop.isEmpty();
+							default -> throw invalid();
+						};
+					}
 					need(")");
 					List<Command> yes=new ArrayList<>(),no=new ArrayList<>();
 					block(yes,depth+1);
@@ -239,7 +286,18 @@ public final class MultimediaScript {
 			int a=integer(); need(","); int b=integer(); need(","); int ms=integer(); need(")");
 			return c->c.tween(a,b,ms);
 		}
+		private ModInfo module(String field) throws IOException {
+			need(".");
+			ModInfo info=modules().get(word());
+			if (info==null) throw invalid();
+			need("."); need(field);
+			return info;
+		}
 		private Function<Trip,String> string() throws IOException {
+			if (take("mods")) {
+				String version=module("version").version();
+				return t->version;
+			}
 			if (take("trip")) {
 				need(".");
 				return switch(word()) {

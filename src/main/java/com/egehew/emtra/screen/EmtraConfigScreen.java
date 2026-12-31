@@ -4,7 +4,6 @@ import com.egehew.emtra.compat.AlternatePlatformConfig;
 import com.egehew.emtra.compat.AlternatePlatformConfig.Provider;
 import com.egehew.emtra.render.EmtraClientConfig;
 import com.egehew.emtra.passenger.MultimediaScript;
-import com.egehew.emtra.passenger.PassengerSurfaces;
 import com.egehew.emtra.passenger.TrustedScript;
 import org.mtr.mapping.holder.MinecraftClient;
 import com.egehew.emtra.signal.SignalConfig;
@@ -69,10 +68,11 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		});
 		toggle("options.emtra.signal_block_overlay", () -> EmtraClientConfig.SIGNAL_BLOCK_OVERLAY, value -> EmtraClientConfig.SIGNAL_BLOCK_OVERLAY = value);
 		section("options.emtra.section_sandbox");
-		List<String> scripts=new ArrayList<>(PassengerSurfaces.assets(MultimediaScript.FOLDER));
-		scripts.addAll(PassengerSurfaces.assets(MultimediaScript.ROUTES));
-		if (scripts.isEmpty()) section("options.emtra.no_scripts");
-		for (String id:scripts) sandboxRow(id);
+		toggle("options.emtra.disable_script_sandbox", () -> !MultimediaScript.sandboxed(), disable -> {
+			if (!disable) MultimediaScript.setSandboxed(true);
+			else MinecraftClient.getInstance().openScreen(new Screen(new ConfirmScript(new Screen(this))));
+		});
+		rows.get(rows.size()-1).button.setActiveMapped(TrustedScript.available());
 		section("options.emtra.section_render");
 		toggle("options.emtra.render_optimizations", () -> EmtraClientConfig.RENDER_OPTIMIZATIONS, value -> EmtraClientConfig.RENDER_OPTIMIZATIONS = value);
 		toggle("options.emtra.advanced_sway", () -> EmtraClientConfig.ADVANCED_SWAY, value -> EmtraClientConfig.ADVANCED_SWAY = value);
@@ -81,11 +81,8 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		slider("options.emtra.sway_brake_pitch", EmtraClientConfig.SWAY_MAX_PERCENT, 1, "%", () -> EmtraClientConfig.SWAY_BRAKE_PITCH, value -> EmtraClientConfig.SWAY_BRAKE_PITCH = value);
 		section("options.emtra.section_sound");
 		toggle("options.emtra.train_muffle", () -> EmtraClientConfig.TRAIN_MUFFLE, value -> EmtraClientConfig.TRAIN_MUFFLE = value);
-		slider("options.emtra.train_muffle_volume", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME, value -> EmtraClientConfig.TRAIN_MUFFLE_VOLUME = value);
-		slider("options.emtra.train_muffle_treble", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_TREBLE, value -> EmtraClientConfig.TRAIN_MUFFLE_TREBLE = value);
-		slider("options.emtra.train_muffle_door_open", 20, 5, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_OPEN = value);
-		slider("options.emtra.train_muffle_fade", 25, 100, " ms", () -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_FADE_MS = value);
-		slider("options.emtra.train_muffle_door_fade", 20, 50, " ms", () -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS, value -> EmtraClientConfig.TRAIN_MUFFLE_DOOR_FADE_MS = value);
+		slider("options.emtra.muffle_strength", 100, 1, "%", () -> EmtraClientConfig.TRAIN_MUFFLE_STRENGTH,
+				value -> EmtraClientConfig.TRAIN_MUFFLE_STRENGTH = value);
 
 		debugStart = rows.size();
 		toggle("options.emtra.render_stats", () -> EmtraClientConfig.RENDER_STATS, value -> EmtraClientConfig.RENDER_STATS = value);
@@ -182,7 +179,7 @@ public class EmtraConfigScreen extends MTRScreenBase {
 			if (row.button == null && row.slider == null) {
 				graphicsHolder.drawText(TextHelper.translatable(row.key), 14, row.y + 4, 0xFFFFAA00, false, GraphicsHolder.getDefaultLight());
 			} else {
-				graphicsHolder.drawText(row.scriptId==null ? TextHelper.translatable(row.key) : TextHelper.literal(row.scriptLabel(getWidthMapped()-CONTROL_WIDTH-46)), 20, row.y + 4, 0xFFFFFFFF, false, GraphicsHolder.getDefaultLight());
+				graphicsHolder.drawText(TextHelper.translatable(row.key), 20, row.y + 4, 0xFFFFFFFF, false, GraphicsHolder.getDefaultLight());
 			}
 		}
 		if (maxScroll > 0) {
@@ -202,41 +199,18 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		super.onClose2();
 	}
 
-	private void sandboxRow(String id) {
-		boolean available=TrustedScript.available();
-		ButtonWidgetExtension button=new ButtonWidgetExtension(0,0,0,16,TextHelper.literal(""),pressed->{
-			MultimediaScript script=PassengerSurfaces.script(id);
-			if (script==null) return;
-			if (script.trusted()) {
-				script.setTrusted(false);
-				pressed.setMessage(text(TextHelper.translatable("options.emtra.on")));
-			} else if (available) {
-				MinecraftClient.getInstance().openScreen(new Screen(new ConfirmScript(new Screen(this),script)));
-			}
-		});
-		button.setActiveMapped(available);
-		var row=new Row("",button,null,null,1);
-		row.scriptId=id;
-		row.getter=()->{
-			var current=PassengerSurfaces.script(id);
-			return current==null || !current.trusted();
-		};
-		rows.add(row);
-	}
+	@Override public boolean isPauseScreen2() { return false; }
 
 	private static final class ConfirmScript extends MTRScreenBase {
-		private final MultimediaScript script;
-		ConfirmScript(Screen parent,MultimediaScript script) {
-			super(parent);
-			this.script=script;
-		}
+		private final long generation=MultimediaScript.generation();
+		ConfirmScript(Screen parent) { super(parent); }
 		@Override protected void init2() {
 			super.init2();
 			int x=getWidthMapped()/2, y=getHeightMapped()/2+24;
 			int w=Math.min(145,x-8);
 			addChild(new ClickableWidget(new ButtonWidgetExtension(x-w-2,y,w,20,TextHelper.translatable("gui.cancel"),b->onClose2())));
 			addChild(new ClickableWidget(new ButtonWidgetExtension(x+2,y,w,20,TextHelper.translatable("options.emtra.allow_java"),b->{
-				if (script==PassengerSurfaces.script(script.id)) script.setTrusted(true);
+				if (generation==MultimediaScript.generation()) MultimediaScript.setSandboxed(false);
 				onClose2();
 			})));
 		}
@@ -245,8 +219,7 @@ public class EmtraConfigScreen extends MTRScreenBase {
 			int x=getWidthMapped()/2,y=getHeightMapped()/2;
 			g.drawCenteredText(TextHelper.translatable("options.emtra.allow_warning"),x,y-56,0xffff8080);
 			g.drawCenteredText(TextHelper.translatable("options.emtra.allow_duration"),x,y-41,-1);
-			g.drawCenteredText(script.id,x,y-17,-1);
-			g.drawCenteredText("SHA-256  "+script.hash.substring(0,16),x,y-3,0xffcccccc);
+			g.drawCenteredText(TextHelper.translatable("options.emtra.allow_scope"),x,y-21,0xffffaa66);
 			super.render(g,mouseX,mouseY,delta);
 		}
 	}
@@ -305,15 +278,8 @@ public class EmtraConfigScreen extends MTRScreenBase {
 		@Nullable
 		private final IntSupplier sliderGetter;
 		private final int sliderStepSize;
-		private String scriptId;
 		private BooleanSupplier getter;
 
-		private String scriptLabel(int width) {
-			String label=scriptId.replace(":multimedia/scripts/"," / ").replace(":route_maps/scripts/"," / ");
-			if (GraphicsHolder.getTextWidth(label)<=width) return label;
-			while (label.length()>1 && GraphicsHolder.getTextWidth(label)>width-8) label=label.substring(1);
-			return "…"+label;
-		}
 		private int y;
 		private boolean visible = true;
 
